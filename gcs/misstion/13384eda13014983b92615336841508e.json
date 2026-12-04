@@ -1,0 +1,84 @@
+{
+  "id": "13384eda13014983b92615336841508e",
+  "name": "02",
+  "flight": {
+    "altitude": 30.0,
+    "speed": 5.0,
+    "headingMode": "course",
+    "heading": 0.0
+  },
+  "waypoints": [
+    {
+      "lat": 35.90387735400478,
+      "lon": 140.4552703539673,
+      "alt": 30.0,
+      "heading": null,
+      "gimbal": 0.0,
+      "camera": {
+        "action": "none",
+        "interval": "distance",
+        "intervalValue": 10.0
+      }
+    },
+    {
+      "lat": 35.90175687331497,
+      "lon": 140.4534679095093,
+      "alt": 30.0,
+      "heading": null,
+      "gimbal": 0.0,
+      "camera": {
+        "action": "none",
+        "interval": "distance",
+        "intervalValue": 10.0
+      }
+    },
+    {
+      "lat": 35.899323464813165,
+      "lon": 140.45535618465578,
+      "alt": 30.0,
+      "heading": null,
+      "gimbal": 0.0,
+      "camera": {
+        "action": "none",
+        "interval": "distance",
+        "intervalValue": 10.0
+      }
+    },
+    {
+      "lat": 35.89800244029655,
+      "lon": 140.45677239101565,
+      "alt": 30.0,
+      "heading": null,
+      "gimbal": 0.0,
+      "camera": {
+        "action": "none",
+        "interval": "distance",
+        "intervalValue": 10.0
+      }
+    },
+    {
+      "lat": 35.897585270079404,
+      "lon": 140.4516654650513,
+      "alt": 30.0,
+      "heading": null,
+      "gimbal": 0.0,
+      "camera": {
+        "action": "none",
+        "interval": "distance",
+        "intervalValue": 10.0
+      }
+    },
+    {
+      "lat": 35.900366363331955,
+      "lon": 140.44960552852785,
+      "alt": 30.0,
+      "heading": null,
+      "gimbal": 0.0,
+      "camera": {
+        "action": "none",
+        "interval": "distance",
+        "intervalValue": 10.0
+      }
+    }
+  ]
+}

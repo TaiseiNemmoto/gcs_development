@@ -1,0 +1,8 @@
+{
+  "id": "55635c98-f07d-4e1c-92b5-e4ee5422bdd4",
+  "name": "SITL 2",
+  "model": "ArduCopter",
+  "companionUrl": "http://127.0.0.1:8081",
+  "note": "起動中の Companion",
+  "createdAt": "2026-11-30T16:19:11.445996+09:00"
+}

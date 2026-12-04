@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GCS</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">GCS</div>
+        <nav class="nav">
+          <a id="nav-vehicles" href="#/vehicles">機体一覧</a>
+          <a id="nav-missions" href="#/missions">ミッション一覧</a>
+          <a id="nav-mission" href="#/mission">ミッション作成</a>
+          <a id="nav-fleet" href="#/fleet">フライト管理</a>
+        </nav>
+      </header>
+      <div id="view-vehicles" class="app-body"></div>
+      <div id="view-mission" class="app-body hidden">
+        <div class="mission-screen">
+          <aside class="mission-side">
+            <section class="panel">
+              <h2>機体選択</h2>
+              <select id="vehicle-select"></select>
+              <p id="vehicle-hint" class="hint"></p>
+            </section>
+            <section class="panel mission-body">
+              <div class="mission-tabs" role="tablist">
+                <button id="tab-flight" class="mission-tab active" type="button" role="tab" aria-selected="true">フライト</button>
+                <button id="tab-wp" class="mission-tab" type="button" role="tab" aria-selected="false">WP</button>
+              </div>
+              <div id="flight-tab" class="mission-tab-panel">
+                <label class="field">ミッション名
+                  <input id="mission-name" type="text" placeholder="ミッション名を入力" autocomplete="off" />
+                </label>
+                <select id="mission-select"></select>
+                <p id="mission-mode" class="mission-mode">新規ミッション</p>
+                <dl class="flight-stats">
+                  <div><dt>飛行距離</dt><dd id="flight-distance">0 m</dd></div>
+                  <div><dt>飛行時間</dt><dd id="flight-time">0:00</dd></div>
+                  <div><dt>WP数</dt><dd id="flight-count">0</dd></div>
+                </dl>
+                <label class="field">基本高度 (m)
+                  <input id="flight-alt" type="number" min="1" step="1" value="30" />
+                </label>
+                <label class="field">基本速度 (m/s)
+                  <input id="flight-speed" type="number" min="0.1" step="0.1" value="5" />
+                </label>
+                <label class="field">RTH高度 (m)
+                  <input id="flight-rth-alt" type="number" min="1" step="1" value="30" />
+                </label>
+                <label class="field">RTH速度 (m/s)
+                  <input id="flight-rth-speed" type="number" min="0.1" step="0.1" value="5" />
+                </label>
+                <div class="field">
+                  <span>方向モード</span>
+                  <div class="choice-row">
+                    <label class="choice"><input type="radio" name="heading-mode" value="fixed" /> 固定</label>
+                    <label class="choice"><input type="radio" name="heading-mode" value="course" checked /> 進行方向</label>
+                  </div>
+                </div>
+                <div id="flight-heading-field" class="field hidden">
+                  <span>機首角度</span>
+                  <div class="heading-row">
+                    <div id="flight-compass" class="compass-dial" aria-label="機首角度"></div>
+                    <label class="compass-readout">
+                      <input id="flight-heading" type="number" min="0" max="359" step="1" value="0" />
+                      <span>°</span>
+                    </label>
+                  </div>
+                  <p class="hint">北を0°とする</p>
+                </div>
+                <button id="mission-save" class="button primary" type="button">保存</button>
+                <p id="mission-save-note" class="hint"></p>
+              </div>
+              <div id="wp-tab" class="mission-tab-panel hidden">
+                <select id="wp-picker">
+                  <option value="list">リスト</option>
+                </select>
+                <div id="wp-list-view">
+                  <p id="waypoint-empty" class="hint">ウェイポイントはまだありません</p>
+                  <ol id="waypoint-list"></ol>
+                </div>
+                <div id="wp-detail" class="wp-detail hidden">
+                  <div class="wp-coord-fields">
+                    <label class="field">緯度
+                      <input id="wp-lat" type="number" step="0.000001" />
+                    </label>
+                    <label class="field">経度
+                      <input id="wp-lon" type="number" step="0.000001" />
+                    </label>
+                  </div>
+                  <label class="field">高度 (m)
+                    <input id="wp-alt" type="number" min="1" step="1" />
+                  </label>
+                  <div class="field">
+                    <span>機首角度</span>
+                    <div class="heading-row">
+                      <div id="wp-compass" class="compass-dial" aria-label="機首角度"></div>
+                      <label class="compass-readout">
+                        <input id="wp-heading" type="number" min="0" max="359" step="1" />
+                        <span>°</span>
+                      </label>
+                    </div>
+                    <p class="hint">北を0°とする</p>
+                    <button id="wp-heading-clear" class="button" type="button">方向モードに従う</button>
+                  </div>
+                  <label class="field">ジンバル角度 (°)
+                    <input id="wp-gimbal" type="number" min="-90" max="30" step="1" />
+                  </label>
+                  <label class="field">カメラアクション
+                    <select id="wp-camera">
+                      <option value="none">なし</option>
+                      <option value="photo">単発撮影</option>
+                      <option value="interval-start">インターバル撮影開始</option>
+                      <option value="interval-stop">インターバル撮影終了</option>
+                      <option value="video-start">動画撮影開始</option>
+                      <option value="video-stop">動画撮影終了</option>
+                    </select>
+                  </label>
+                  <div id="wp-interval" class="interval-fields hidden">
+                    <span>インターバル間隔</span>
+                    <div class="choice-row">
+                      <label class="choice"><input type="radio" name="interval-kind" value="distance" checked /> 距離（mごと）</label>
+                      <label class="choice"><input type="radio" name="interval-kind" value="time" /> 時間（秒ごと）</label>
+                    </div>
+                    <label class="field"><span id="wp-interval-label">距離 (m)</span>
+                      <input id="wp-interval-value" type="number" min="0.1" step="0.1" value="10" />
+                    </label>
+                  </div>
+                  <p class="hint">実施順は高度、向き、ジンバル角度、カメラアクションです。</p>
+                  <button id="wp-delete" class="button danger" type="button">削除</button>
+                </div>
+              </div>
+          </aside>
+          <div class="mission-map">
+            <section class="map-frame" id="map" aria-label="マップとミッションルート"></section>
+            <p id="map-hint" class="map-hint">地図をクリックしてウェイポイントを追加</p>
+          </div>
+        </div>
+      </div>
+      <div id="view-fleet" class="app-body hidden">
+        <div class="mission-screen">
+          <aside class="mission-side">
+            <section class="panel fleet-panel">
+              <h2>機体一覧</h2>
+              <div id="fleet-list" class="fleet-list"></div>
+            </section>
+          </aside>
+          <div class="mission-map">
+            <section class="map-frame" id="fleet-map" aria-label="フライト管理マップ"></section>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
