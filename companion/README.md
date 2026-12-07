@@ -57,10 +57,10 @@ MQTT の待受はコンパニオン自身ではなくブローカーです。検
 GCS がメモリ上のミッションを持っているときの手順:
 
 1. `POST /missions/file` に JSON を置く（保存）
-2. `POST /missions/upload` で保存済みファイルを機体へ送る
-3. `POST /commands/mission/start` でアームして AUTO とミッション開始
-4. 一時停止は `POST /commands/mission/pause`（LOITER）、再開は `POST /commands/mission/resume`
-5. 帰還は `POST /commands/rth`（RTL）。ミッション完了か RTL でホームに着陸してディスアームしたあとは、GUIDED にして待機します。空中でミッションが終わった場合は、その前に RTL で戻します。
+2. `POST /missions/upload` で保存済みファイルを機体へ送る。GCS のアップロードボタンは待機中だけ有効です
+3. `POST /commands/mission/start` でアームして AUTO とミッション開始。GCS の「実行」はこの開始だけを送り、直前にアップロードしません。一時停止中の「実行」は resume です
+4. 一時停止は `POST /commands/mission/pause`。GUIDED にして速度を 0 にし、押した瞬間の機首を維持します。高度は指定しないので、最後のウェイポイントからホームへ戻る途中でもその場で降りません。再開は `POST /commands/mission/resume` で AUTO に戻し、ミッションを続けます
+5. 帰還は `POST /commands/rth`（RTL）。ミッション完了か RTL でホームに着陸してディスアームしたあとは、GUIDED にして待機します。空中でミッションが終わった場合は、その前に RTL で戻します。最後のウェイポイントからの帰還はミッション項目で、フライトモードは AUTO のままです
 6. 緊急着陸は `POST /commands/land`。現在位置で LAND し、ホームには戻りません。ディスアームしたあとは GUIDED で待機します。
 
 保存先を先に知るときは `GET /missions/location`。`upload_url` が書き込み先、`download_url` が保存済みファイルです。ファイル本体の取得は `GET /missions/file`。
@@ -81,6 +81,8 @@ GCS 側が URL を配るときは `POST /missions/fetch`。
 | GET | `/telemetry` | 最新値。本番の流れは MQTT |
 | POST | `/commands/arm` `/commands/disarm` | アーム操作 |
 | POST | `/commands/mode` | `{ "mode": "GUIDED" }` など |
+| POST | `/commands/mission/pause` | 速度 0 でホバリングし、機首を維持 |
+| POST | `/commands/mission/resume` | AUTO に戻してミッションを続ける |
 | POST | `/commands/rth` | ホームへ戻って着陸 |
 | POST | `/commands/land` | 現在位置で緊急着陸 |
 | POST | `/commands/home` | 現在位置をホームにする |

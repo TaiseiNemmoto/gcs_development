@@ -17,10 +17,10 @@ ArduPilot 向けの自作グランドコントロールステーションです�
 ## 必要なもの
 
 - Windows の Python 3（`py -3`）。GCS の待受に使います。
-- WSL の Ubuntu 24.04。起動スクリプトの既定ディストロは `Ubuntu-24.04` です。
-- WSL 内の ArduPilot。`~/ardupilot/Tools/autotest/sim_vehicle.py` を使います。場所が違うときは `ARDUPILOT_HOME` を置きます。
-- WSL 内の `mavlink-routerd`。
-- WSL 内の `mosquitto`。テレメトリを GCS へ出すときに使います。未インストールなら `sudo apt install mosquitto`。
+- WSL の Ubuntu 22.04 または 24.04。起動スクリプトの既定ディストロは `Ubuntu-24.04` です。
+- その Ubuntu でビルドした ArduPilot。`~/ardupilot/Tools/autotest/sim_vehicle.py` を使います。場所が違うときは `ARDUPILOT_HOME` を置きます。別の Ubuntu でビルドした実行ファイルは使えません。
+- 同じ Ubuntu 内の `mavlink-routerd`。
+- 同じ Ubuntu 内の `mosquitto`。テレメトリを GCS へ出すときに使います。未インストールなら `sudo apt install mosquitto`。
 
 companion の依存（`pymavlink`、`paho-mqtt`）は、初回の `companion/start.sh` が `companion/.venv` を作って入れます。
 
@@ -32,9 +32,15 @@ Windows の PowerShell で、リポジトリ直下から台数を指定します
 .\start-all.ps1 -Count 1
 ```
 
+Ubuntu 22.04 の登録名が `Ubuntu-22.04` のときは、ディストロ名を渡します。
+
+```powershell
+.\start-all.ps1 -Count 1 -Distro Ubuntu-22.04
+```
+
 ブラウザで `http://127.0.0.1:5173` を開きます。機体一覧に登録するのは companion の URL だけです。起動ログに `http://127.0.0.1:8080` のように出ます。
 
-分けて起動する場合:
+分けて起動する場合も、22.04 では `-Distro Ubuntu-22.04` を付けます。
 
 ```powershell
 .\gcs\start.ps1
@@ -51,3 +57,11 @@ bash sitl/start-all.sh 1
 実機の companion を 1 台だけ起動するときは `.\companion\start.ps1 -One`（WSL では `bash companion/start.sh --one`）です。接続先の初期値は `MAVLINK_URL=udp:127.0.0.1:14551`、HTTP は `8080` で、環境変数で変えます。
 
 Mission Planner で監視するときは、起動ログの `Mission Planner` 行の UDP ポートへ接続します。操作は GCS から出します。
+
+## 操作
+
+機体詳細のボタンは、待機中、実行中、一時停止中、RTH 中、緊急着陸中で変わります。
+
+- アップロードは待機中だけです。ミッションの選択は飛行中でもできます。「実行」は機体に入っているミッションを開始または再開するだけで、その前にアップロードしません。
+- 一時停止は、速度を 0 にして、機首も高度も変えずにその場でホバリングします。実行で再開するとミッションを続けます。最後のウェイポイントからホームへ戻っている途中でも同じです。
+- ミッションが終わってモーターが止まると、フライトモードが AUTO のままでも待機中に戻します。

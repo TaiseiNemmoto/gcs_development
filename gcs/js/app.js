@@ -1,5 +1,6 @@
 import { companionPost, formatCommandError } from "./companion.js";
 import { measurePath, pointAt } from "./geo.js";
+import { convexHull, surveyGrid } from "./survey.js";
 import { linkLabel, missionInfo, syncVehicles, telemetryOf } from "./links.js";
 import { createMap } from "./map.js";
 import { deleteMission, findMission, getMissions, loadMissions, saveMission } from "./missions.js";
@@ -39,6 +40,12 @@ let editingMissionId = "";
 let missionHomeCentered = "";
 let draftPoints = [];
 let draftFlight = defaultFlight();
+let planMode = "waypoint";
+let areaPolygon = [];
+let areaOverlap = 70;
+let areaHfov = 70;
+let areaVfov = 50;
+let areaEdge = "ortho";
 let selectedWp = -1;
 let wpView = "list";
 let missionTab = "flight";
@@ -54,6 +61,7 @@ vehicleSelect.addEventListener("change", () => {
   missionHomeCentered = "";
   paintVehicleHint();
   focusMissionHome();
+  if (planMode === "area") rebuildArea();
 });
 missionSelect.addEventListener("change", () => {
   const mission = findMission(missionSelect.value);
@@ -77,9 +85,51 @@ document.querySelector("#mission-save").addEventListener("click", () => {
 });
 document.querySelector("#tab-flight").addEventListener("click", () => showMissionTab("flight"));
 document.querySelector("#tab-wp").addEventListener("click", () => showMissionTab("wp"));
+document.querySelectorAll(".help").forEach((help) => {
+  const note = help.querySelector(".help-note");
+  if (!note) return;
+  let hideTimer = 0;
+  const place = () => {
+    const mark = help.getBoundingClientRect();
+    note.style.left = `${mark.left}px`;
+    note.style.top = `${mark.bottom + 4}px`;
+    if (!note.matches(":popover-open")) note.showPopover();
+    const box = note.getBoundingClientRect();
+    const margin = 8;
+    let left = mark.left;
+    let top = mark.bottom + 4;
+    if (left + box.width > window.innerWidth - margin) left = window.innerWidth - margin - box.width;
+    if (left < margin) left = margin;
+    if (top + box.height > window.innerHeight - margin) top = mark.top - 4 - box.height;
+    if (top < margin) top = margin;
+    note.style.left = `${Math.round(left)}px`;
+    note.style.top = `${Math.round(top)}px`;
+  };
+  const hide = () => {
+    hideTimer = 0;
+    if (note.matches(":popover-open")) note.hidePopover();
+  };
+  const scheduleHide = () => {
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(hide, 120);
+  };
+  const show = () => {
+    window.clearTimeout(hideTimer);
+    place();
+  };
+  help.addEventListener("mouseenter", show);
+  help.addEventListener("mouseleave", scheduleHide);
+  help.addEventListener("focus", show);
+  help.addEventListener("blur", scheduleHide);
+  note.addEventListener("mouseenter", () => window.clearTimeout(hideTimer));
+  note.addEventListener("mouseleave", scheduleHide);
+});
 document.querySelector("#flight-alt").addEventListener("input", () => {
   const value = Number(document.querySelector("#flight-alt").value);
-  if (value > 0) draftFlight.altitude = value;
+  if (value > 0) {
+    draftFlight.altitude = value;
+    if (planMode === "area") rebuildArea();
+  }
 });
 document.querySelector("#flight-speed").addEventListener("input", () => {
   const value = Number(document.querySelector("#flight-speed").value);
@@ -96,6 +146,47 @@ document.querySelector("#flight-rth-speed").addEventListener("input", () => {
   const value = Number(document.querySelector("#flight-rth-speed").value);
   if (value > 0) draftFlight.rthSpeed = value;
 });
+document.querySelectorAll('input[name="plan-mode"]').forEach((input) => {
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    planMode = input.value === "area" ? "area" : "waypoint";
+    syncPlanForm();
+    if (planMode === "area") rebuildArea();
+    else paintMission();
+  });
+});
+document.querySelector("#area-overlap").addEventListener("input", () => {
+  const value = Number(document.querySelector("#area-overlap").value);
+  if (value >= 10 && value <= 90) {
+    areaOverlap = value;
+    rebuildArea();
+  }
+});
+document.querySelector("#area-hfov").addEventListener("input", () => {
+  const value = Number(document.querySelector("#area-hfov").value);
+  if (value >= 10 && value <= 140) {
+    areaHfov = value;
+    rebuildArea();
+  }
+});
+document.querySelector("#area-vfov").addEventListener("input", () => {
+  const value = Number(document.querySelector("#area-vfov").value);
+  if (value >= 10 && value <= 120) {
+    areaVfov = value;
+    rebuildArea();
+  }
+});
+document.querySelectorAll('input[name="area-edge"]').forEach((input) => {
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    areaEdge = input.value;
+    rebuildArea();
+  });
+});
+document.querySelector("#area-undo").addEventListener("click", () => {
+  areaPolygon.pop();
+  rebuildArea();
+});
 document.querySelectorAll('input[name="heading-mode"]').forEach((input) => {
   input.addEventListener("change", () => {
     if (!input.checked) return;
@@ -111,6 +202,7 @@ const setWpHeadingDial = bindCompass(document.querySelector("#wp-compass"), docu
   if (point) point.heading = value;
 }, true);
 document.querySelector("#wp-heading-clear").addEventListener("click", () => {
+  if (planMode === "area") return;
   const point = draftPoints[selectedWp];
   if (!point) return;
   point.heading = null;
@@ -130,12 +222,14 @@ waypointList.addEventListener("click", (event) => {
   openWaypoint(Number(button.dataset.index));
 });
 document.querySelector("#wp-delete").addEventListener("click", () => {
-  if (selectedWp < 0) return;
+  if (planMode === "area" || selectedWp < 0) return;
   draftPoints.splice(selectedWp, 1);
   selectedWp = Math.min(selectedWp, draftPoints.length - 1);
   wpView = draftPoints.length ? String(selectedWp) : "list";
   paintMission();
 });
+document.querySelector("#wp-prev").addEventListener("click", () => stepWaypoint(-1));
+document.querySelector("#wp-next").addEventListener("click", () => stepWaypoint(1));
 document.querySelector("#wp-lat").addEventListener("change", () => {
   updateSelectedPoint("lat", Number(document.querySelector("#wp-lat").value));
 });
@@ -150,6 +244,7 @@ document.querySelector("#wp-gimbal").addEventListener("input", () => {
   if (value >= -90 && value <= 30) updateSelectedPoint("gimbal", value);
 });
 document.querySelector("#wp-camera").addEventListener("change", () => {
+  if (planMode === "area") return;
   const point = draftPoints[selectedWp];
   if (!point) return;
   point.camera.action = document.querySelector("#wp-camera").value;
@@ -157,6 +252,7 @@ document.querySelector("#wp-camera").addEventListener("change", () => {
 });
 document.querySelectorAll('input[name="interval-kind"]').forEach((input) => {
   input.addEventListener("change", () => {
+    if (planMode === "area") return;
     const point = draftPoints[selectedWp];
     if (!point || !input.checked) return;
     point.camera.interval = input.value;
@@ -164,6 +260,7 @@ document.querySelectorAll('input[name="interval-kind"]').forEach((input) => {
   });
 });
 document.querySelector("#wp-interval-value").addEventListener("input", () => {
+  if (planMode === "area") return;
   const point = draftPoints[selectedWp];
   const value = Number(document.querySelector("#wp-interval-value").value);
   if (point && value > 0) point.camera.intervalValue = value;
@@ -171,6 +268,11 @@ document.querySelector("#wp-interval-value").addEventListener("input", () => {
 map.setPlanner({
   onClick(lon, lat) {
     if (viewMission.classList.contains("hidden")) return;
+    if (planMode === "area") {
+      areaPolygon.push({ lat, lon });
+      rebuildArea();
+      return;
+    }
     const alt = draftPoints.at(-1)?.alt ?? draftFlight.altitude;
     draftPoints.push(makePoint(lat, lon, alt));
     selectedWp = draftPoints.length - 1;
@@ -181,6 +283,7 @@ map.setPlanner({
     openWaypoint(index);
   },
   onMove(index, lon, lat) {
+    if (planMode === "area") return;
     const point = draftPoints[index];
     if (!point) return;
     point.lon = lon;
@@ -193,6 +296,9 @@ map.setPlanner({
       if (document.activeElement !== lonInput) lonInput.value = lon.toFixed(6);
     }
     paintFlightStats();
+  },
+  onPolygonMove() {
+    rebuildArea();
   },
 });
 window.setInterval(() => {
@@ -511,12 +617,14 @@ function uploadedMissionName(vehicle) {
 
 function detailUploadStatus(vehicle) {
   const flight = flightOf(vehicle.id);
+  releaseFinishedFlight(vehicle);
   if (flight.uploading || flight.phase === "uploading") return "アップロード中";
   const tel = telemetryOf(vehicle.id);
   const mode = String(tel?.mode || "").toUpperCase();
   const family = mode.split(".")[0];
-  if (flight.phase === "land" || family === "LAND") return "緊急着陸";
-  if (flight.phase === "running" || (usesCompanion(vehicle) && vehicleOnline(vehicle) && family === "AUTO")) {
+  const ended = companionFlightEnded(vehicle);
+  if (!ended && (flight.phase === "land" || family === "LAND")) return "緊急着陸";
+  if (!ended && (flight.phase === "running" || (usesCompanion(vehicle) && vehicleOnline(vehicle) && family === "AUTO"))) {
     return "ミッション実行中";
   }
   const count = tel?.mission_count;
@@ -594,23 +702,17 @@ function paintDetailLive(resetRoute = false) {
   const homeText = document.querySelector("#detail-home");
   if (homeText) homeText.textContent = home ? `${home.lat.toFixed(6)}, ${home.lon.toFixed(6)}` : "—";
   detailMap?.setHome(home);
-  const phase = flight.phase;
   const companion = usesCompanion(vehicle);
-  const busy = flight.busy;
-  const runMission = missionByName(uploadedMissionName(vehicle)) || picked;
-  document.querySelector("#detail-run").disabled = companion
-    ? !runMission || phase === "running" || phase === "uploading" || busy
-    : phase === "running" || phase === "uploading";
-  document.querySelector("#detail-pause").disabled = companion
-    ? phase !== "running" || busy
-    : phase !== "running" && phase !== "rth";
-  document.querySelector("#detail-rth").disabled = companion
-    ? (phase !== "running" && phase !== "paused") || busy
-    : phase !== "running" && phase !== "paused";
+  const busy = flight.busy || flight.uploading;
+  const activity = flightActivity(vehicle, flight, tel);
+  document.querySelector("#detail-run").disabled = busy || (activity !== "idle" && activity !== "paused");
+  document.querySelector("#detail-pause").disabled = busy || activity !== "running";
+  document.querySelector("#detail-rth").disabled = busy || (activity !== "running" && activity !== "paused" && activity !== "land");
   document.querySelector("#detail-land").disabled = !canEmergencyLand(vehicle, flight, tel);
-  document.querySelector("#detail-home-set").disabled = !companion || !vehicleOnline(vehicle) || busy;
-  document.querySelector("#detail-upload").disabled = !picked || busy || flight.uploading || phase === "uploading";
-  document.querySelector("#detail-pick").disabled = busy || flight.uploading || phase === "uploading";
+  document.querySelector("#detail-home-set").disabled = !companion || !vehicleOnline(vehicle) || busy || activity !== "idle";
+  const uploadBusy = busy || flight.phase === "uploading";
+  document.querySelector("#detail-upload").disabled = !picked || uploadBusy || activity !== "idle";
+  document.querySelector("#detail-pick").disabled = uploadBusy;
   const message = document.querySelector("#detail-command-error");
   message.textContent = flight.error || flight.notice || "";
   message.classList.toggle("ok", !flight.error && Boolean(flight.notice));
@@ -652,6 +754,7 @@ function closeMissionPopup() {
 async function onUpload(vehicle, mission) {
   const flight = flightOf(flightKey(vehicle));
   if (!vehicle || !mission || flight.busy || flight.uploading) return;
+  if (flightActivity(vehicle, flight, shownTelemetry(vehicle, flight)) !== "idle") return;
   clearCommandMessage(flight);
   if (!usesCompanion(vehicle)) {
     flight.error = "Companion URL が未設定です";
@@ -780,18 +883,7 @@ function paintDetail(vehicle) {
     void onUpload(vehicle, detailMission());
   });
   document.querySelector("#detail-run").addEventListener("click", () => {
-    const picked = detailMission();
-    const heldName = uploadedMissionName(vehicle);
-    const held = missionByName(heldName);
-    const mission = held || picked;
-    if (!mission) return;
-    if (picked && picked.name !== heldName) {
-      const message = held
-        ? `選択中は「${picked.name}」です。保持ミッション「${heldName}」を実行しますか？`
-        : `保持ミッションはありません。選択中の「${picked.name}」を実行しますか？`;
-      if (!window.confirm(message)) return;
-    }
-    void onExecute(vehicle, mission);
+    void onExecute(vehicle, detailMission() || missionByName(uploadedMissionName(vehicle)));
   });
   document.querySelector("#detail-pause").addEventListener("click", () => {
     void onPause(vehicle);
@@ -920,8 +1012,12 @@ async function saveCurrentMission() {
     note.textContent = "ミッション名を入力してください";
     return;
   }
+  if (planMode === "area" && convexHull(areaPolygon).length < 3) {
+    note.textContent = areaPolygon.length < 3 ? "範囲を3点以上で囲んでください" : "点を囲むように置いてください";
+    return;
+  }
   if (draftPoints.length === 0) {
-    note.textContent = "ウェイポイントを追加してください";
+    note.textContent = planMode === "area" ? "ルートを計算できません" : "ウェイポイントを追加してください";
     return;
   }
   button.disabled = true;
@@ -931,6 +1027,7 @@ async function saveCurrentMission() {
       id: editingMissionId,
       name,
       flight: { ...draftFlight },
+      survey: surveyPayload(),
       waypoints: draftPoints.map((point) => ({
         lat: point.lat,
         lon: point.lon,
@@ -1006,7 +1103,7 @@ function bindCompass(dial, input, onChange, nullable) {
     return (Math.round((Math.atan2(dx, -dy) * 180) / Math.PI) + 360) % 360;
   }
   dial.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || dial.closest(".is-locked")) return;
     dial.setPointerCapture(event.pointerId);
     apply(angleFrom(event));
   });
@@ -1041,8 +1138,15 @@ function makePoint(lat, lon, alt) {
 function resetDraft() {
   draftFlight = defaultFlight();
   draftPoints = [];
+  planMode = "waypoint";
+  areaPolygon = [];
+  areaOverlap = 70;
+  areaHfov = 70;
+  areaVfov = 50;
+  areaEdge = "ortho";
   selectedWp = -1;
   syncFlightForm();
+  syncPlanForm();
   showWpList();
 }
 
@@ -1071,8 +1175,23 @@ function loadDraft(mission) {
     },
   }));
   selectedWp = draftPoints.length ? 0 : -1;
+  const survey = mission.survey;
+  if (survey && Array.isArray(survey.polygon) && survey.polygon.length >= 3) {
+    planMode = "area";
+    areaOverlap = survey.overlap >= 10 && survey.overlap <= 90 ? survey.overlap : 70;
+    areaHfov = survey.hfov >= 10 && survey.hfov <= 140 ? survey.hfov : 70;
+    areaVfov = survey.vfov >= 10 && survey.vfov <= 120 ? survey.vfov : 50;
+    areaEdge = ["flight", "photo", "ortho"].includes(survey.edge) ? survey.edge : "ortho";
+    areaPolygon = survey.polygon.map((point) => ({ lat: Number(point.lat), lon: Number(point.lon) }));
+  } else {
+    planMode = "waypoint";
+    areaPolygon = [];
+    areaEdge = "ortho";
+  }
   syncFlightForm();
-  showWpList();
+  syncPlanForm();
+  if (planMode === "area") rebuildArea();
+  else showWpList();
 }
 
 function syncFlightForm() {
@@ -1085,6 +1204,91 @@ function syncFlightForm() {
     input.checked = input.value === draftFlight.headingMode;
   });
   document.querySelector("#flight-heading-field").classList.toggle("hidden", draftFlight.headingMode !== "fixed");
+}
+
+function syncPlanForm() {
+  document.querySelectorAll('input[name="plan-mode"]').forEach((input) => {
+    input.checked = input.value === planMode;
+  });
+  document.querySelector("#area-fields")?.classList.toggle("hidden", planMode !== "area");
+  const overlap = document.querySelector("#area-overlap");
+  const hfov = document.querySelector("#area-hfov");
+  const vfov = document.querySelector("#area-vfov");
+  if (overlap) overlap.value = String(areaOverlap);
+  if (hfov) hfov.value = String(areaHfov);
+  if (vfov) vfov.value = String(areaVfov);
+  document.querySelectorAll('input[name="area-edge"]').forEach((input) => {
+    input.checked = input.value === areaEdge;
+  });
+}
+
+function surveyPayload() {
+  if (planMode !== "area" || areaPolygon.length < 3) return null;
+  return {
+    overlap: areaOverlap,
+    hfov: areaHfov,
+    vfov: areaVfov,
+    edge: areaEdge,
+    polygon: areaPolygon.map((point) => ({ lat: point.lat, lon: point.lon })),
+  };
+}
+
+function rebuildArea() {
+  const note = document.querySelector("#area-note");
+  if (planMode !== "area") {
+    paintMission();
+    return;
+  }
+  const hull = convexHull(areaPolygon);
+  if (hull.length < 3) {
+    draftPoints = [];
+    selectedWp = -1;
+    if (note) {
+      if (areaPolygon.length === 0) note.textContent = "";
+      else if (areaPolygon.length < 3) note.textContent = "3点以上で範囲を囲んでください";
+      else note.textContent = "点を囲むように置いてください";
+    }
+    paintMission();
+    return;
+  }
+  const grid = surveyGrid({
+    polygon: hull,
+    altitude: draftFlight.altitude,
+    overlap: areaOverlap,
+    hfov: areaHfov,
+    vfov: areaVfov,
+    edge: areaEdge,
+    home: homePoint(selectedVehicle()),
+  });
+  if (!grid) {
+    draftPoints = [];
+    selectedWp = -1;
+    if (note) note.textContent = "この範囲ではルートを計算できません";
+    paintMission();
+    return;
+  }
+  draftPoints = grid.path.map((point, index) => {
+    const made = makePoint(point.lat, point.lon, draftFlight.altitude);
+    made.gimbal = -90;
+    made.camera = {
+      action: index % 2 === 0 ? "interval-start" : "interval-stop",
+      interval: "distance",
+      intervalValue: Math.round(grid.photoSpacing * 10) / 10,
+    };
+    return made;
+  });
+  selectedWp = -1;
+  wpView = "list";
+  if (note) {
+    const limit = grid.clipped ? " 測線数の上限に達しました。" : "";
+    const along = Math.abs(grid.offsetAlong).toFixed(0);
+    const across = Math.abs(grid.offsetAcross).toFixed(0);
+    let edgeText = "経路は外周上";
+    if (grid.offsetAlong > 0.5 || grid.offsetAcross > 0.5) edgeText = `経路は外周の外側 進行 ${along} m・直角 ${across} m`;
+    else if (grid.offsetAlong < -0.5 || grid.offsetAcross < -0.5) edgeText = `経路は外周の内側 進行 ${along} m・直角 ${across} m`;
+    note.textContent = `測線 ${grid.lineCount} 本 / 間隔 ${grid.lineSpacing.toFixed(1)} m / 撮影 ${grid.photoSpacing.toFixed(1)} m\n${edgeText}${limit}`;
+  }
+  paintMission();
 }
 
 function showMissionTab(name) {
@@ -1103,6 +1307,42 @@ function openWaypoint(index) {
   wpView = String(index);
   showMissionTab("wp");
   paintMission();
+}
+
+function waypointCursor() {
+  if (wpView !== "list") {
+    const index = Number(wpView);
+    return draftPoints[index] ? index : -1;
+  }
+  return draftPoints[selectedWp] ? selectedWp : -1;
+}
+
+function stepWaypoint(delta) {
+  const count = draftPoints.length;
+  if (!count) return;
+  const current = waypointCursor();
+  const next = current < 0 ? (delta > 0 ? 0 : count - 1) : current + delta;
+  if (next < 0 || next >= count) return;
+  openWaypoint(next);
+}
+
+function paintWpNav() {
+  const index = waypointCursor();
+  const count = draftPoints.length;
+  document.querySelector("#wp-prev").disabled = count === 0 || index <= 0;
+  document.querySelector("#wp-next").disabled = count === 0 || index === count - 1;
+}
+
+function paintWpLock() {
+  const locked = planMode === "area";
+  document.querySelector("#wp-tab").classList.toggle("is-locked", locked);
+  document.querySelector("#wp-lock-note").classList.toggle("hidden", !locked);
+  ["wp-lat", "wp-lon", "wp-alt", "wp-heading", "wp-heading-clear", "wp-gimbal", "wp-camera", "wp-interval-value", "wp-delete"].forEach((id) => {
+    document.querySelector(`#${id}`).disabled = locked;
+  });
+  document.querySelectorAll('#wp-tab input[name="interval-kind"]').forEach((input) => {
+    input.disabled = locked;
+  });
 }
 
 function showWpList() {
@@ -1125,9 +1365,11 @@ function paintWpPicker() {
   document.querySelector("#wp-list-view").classList.toggle("hidden", !showingList);
   document.querySelector("#wp-detail").classList.toggle("hidden", showingList);
   if (!showingList) fillWaypointForm();
+  paintWpNav();
 }
 
 function updateSelectedPoint(key, value) {
+  if (planMode === "area") return;
   const point = draftPoints[selectedWp];
   if (!point || !Number.isFinite(value)) return;
   if ((key === "lat" && (value < -90 || value > 90)) || (key === "lon" && (value < -180 || value > 180))) return;
@@ -1277,12 +1519,24 @@ function paintMission() {
     )
     .join("");
   document.querySelector("#waypoint-empty").classList.toggle("hidden", draftPoints.length > 0);
-  document.querySelector("#map-hint").classList.toggle("hidden", draftPoints.length > 0);
+  const hint = document.querySelector("#map-hint");
+  if (planMode === "area" && draftPoints.length === 0) {
+    hint.textContent = "地図をクリックして範囲を囲む";
+    hint.classList.remove("hidden");
+  } else {
+    hint.textContent = "地図をクリックしてウェイポイントを追加";
+    hint.classList.toggle("hidden", draftPoints.length > 0);
+  }
   paintWpPicker();
   map.setSelected(selectedWp);
+  map.setPolygon(planMode === "area" ? areaPolygon : [], {
+    edit: planMode === "area",
+    outline: planMode === "area" ? convexHull(areaPolygon) : [],
+  });
   map.setRoute(draftPoints, { fit: false });
   paintFlightStats();
   paintMissionMode();
+  paintWpLock();
 }
 
 function focusMissionHome() {
@@ -1309,14 +1563,18 @@ function syncFlightControls() {
 
 async function onExecute(vehicle = selectedVehicle(), mission = findMission(missionSelect.value)) {
   const flight = flightOf(flightKey(vehicle));
-  if (!mission || flight.phase === "running" || flight.phase === "uploading" || flight.busy) return;
+  if (flight.busy || flight.uploading) return;
+  const activity = flightActivity(vehicle, flight, shownTelemetry(vehicle, flight));
+  if (activity !== "idle" && activity !== "paused") return;
   if (usesCompanion(vehicle)) {
-    await executeCompanion(vehicle, flight, mission);
+    await executeCompanion(vehicle, flight, activity);
     return;
   }
+  if (!mission) return;
   const id = flightKey(vehicle);
   flight.missionId = mission.id;
-  if (flight.phase === "paused") {
+  flight.missionName = mission.name;
+  if (activity === "paused") {
     flight.phase = "running";
     flight.telemetry.mode = "AUTO";
     flight.telemetry.speed = SPEED_MPS;
@@ -1328,49 +1586,25 @@ async function onExecute(vehicle = selectedVehicle(), mission = findMission(miss
   flight.progress = 0;
   flight.battery = 100;
   flight.targetIndex = 0;
-  flight.telemetry = { ...blankTelemetry(), battery: 100, satellites: 16 };
-  flight.phase = "uploading";
-  map.setCraft(null);
+  flight.telemetry = { ...blankTelemetry(), battery: 100, satellites: 16, mode: "AUTO", speed: SPEED_MPS };
+  flight.phase = "running";
+  startLoop(id);
   syncFlightControls();
-  flight.missionName = mission.name;
-  flight.timeouts.push(
-    window.setTimeout(() => {
-      flight.phase = "uploaded";
-      if (flightKey(selectedVehicle()) === id) syncFlightControls();
-    }, 900),
-  );
-  flight.timeouts.push(
-    window.setTimeout(() => {
-      flight.phase = "running";
-      flight.telemetry.mode = "AUTO";
-      flight.telemetry.speed = SPEED_MPS;
-      startLoop(id);
-      if (flightKey(selectedVehicle()) === id) syncFlightControls();
-    }, 1700),
-  );
 }
 
-async function executeCompanion(vehicle, flight, mission) {
+async function executeCompanion(vehicle, flight, activity) {
   clearCommandMessage(flight);
   flight.busy = true;
-  flight.missionId = mission.id;
   const id = vehicle.id;
   syncFlightControls();
   try {
-    if (flight.phase === "paused") {
+    if (activity === "paused") {
       await companionPost(vehicle.companionUrl, "/commands/mission/resume", {});
-      flight.phase = "running";
-      return;
+    } else {
+      await companionPost(vehicle.companionUrl, "/commands/mission/start", {});
     }
-    flight.phase = "uploading";
-    if (flightKey(selectedVehicle()) === id) syncFlightControls();
-    await companionPost(vehicle.companionUrl, "/missions/file", mission);
-    await companionPost(vehicle.companionUrl, "/missions/upload", {});
-    flight.missionName = mission.name;
-    await companionPost(vehicle.companionUrl, "/commands/mission/start", {});
     flight.phase = "running";
   } catch (error) {
-    if (flight.phase === "uploading") flight.phase = "idle";
     flight.error = formatCommandError(error);
   } finally {
     flight.busy = false;
@@ -1380,12 +1614,12 @@ async function executeCompanion(vehicle, flight, mission) {
 
 async function onPause(vehicle = selectedVehicle()) {
   const flight = flightOf(flightKey(vehicle));
+  if (flight.busy) return;
+  if (flightActivity(vehicle, flight, shownTelemetry(vehicle, flight)) !== "running") return;
   if (usesCompanion(vehicle)) {
-    if (flight.phase !== "running" || flight.busy) return;
     await sendCompanionCommand(vehicle, flight, "/commands/mission/pause", "paused");
     return;
   }
-  if (flight.phase !== "running" && flight.phase !== "rth") return;
   stopLoop(flight);
   flight.phase = "paused";
   flight.telemetry.mode = "LOITER";
@@ -1396,6 +1630,7 @@ async function onPause(vehicle = selectedVehicle()) {
 async function onSetHome(vehicle) {
   const flight = flightOf(flightKey(vehicle));
   if (!usesCompanion(vehicle) || !vehicleOnline(vehicle) || flight.busy) return;
+  if (flightActivity(vehicle, flight, shownTelemetry(vehicle, flight)) !== "idle") return;
   clearCommandMessage(flight);
   flight.busy = true;
   const id = vehicle.id;
@@ -1429,12 +1664,13 @@ async function onLand(vehicle = selectedVehicle()) {
 
 async function onRth(vehicle = selectedVehicle()) {
   const flight = flightOf(flightKey(vehicle));
+  if (flight.busy) return;
+  const activity = flightActivity(vehicle, flight, shownTelemetry(vehicle, flight));
+  if (activity !== "running" && activity !== "paused" && activity !== "land") return;
   if (usesCompanion(vehicle)) {
-    if ((flight.phase !== "running" && flight.phase !== "paused") || flight.busy) return;
     await sendCompanionCommand(vehicle, flight, "/commands/rth", "rth");
     return;
   }
-  if (flight.phase !== "running" && flight.phase !== "paused") return;
   flight.phase = "rth";
   flight.telemetry.mode = "RTL";
   flight.telemetry.speed = SPEED_MPS;
@@ -1602,11 +1838,12 @@ function vehicleLinkText(vehicle) {
 function vehicleMissionText(vehicle) {
   const flight = flightOf(vehicle.id);
   if (!usesCompanion(vehicle)) return localMissionText(flight);
+  releaseFinishedFlight(vehicle);
   if (flight.phase === "uploading") return "ミッションアップロード中";
   if (!vehicleOnline(vehicle)) return "ミッションアップロード無";
   const tel = telemetryOf(vehicle.id);
   const mode = String(tel?.mode || "").toUpperCase();
-  if (mode === "AUTO" || flight.phase === "running" || mode.startsWith("LAND") || flight.phase === "land") {
+  if (!companionFlightEnded(vehicle) && (mode === "AUTO" || flight.phase === "running" || mode.startsWith("LAND") || flight.phase === "land")) {
     const progress = missionProgressText(vehicle, flight);
     const label = mode.startsWith("LAND") || flight.phase === "land" ? "緊急着陸" : "ミッション実行中";
     return progress && progress !== "—" ? `${label} ${progress}` : label;
@@ -1680,7 +1917,22 @@ function shownTelemetry(vehicle, flight) {
     battery: numberOrNull(raw.battery),
     satellites: numberOrNull(raw.satellites),
     mode: raw.mode || "—",
+    armed: raw.armed === true,
   };
+}
+
+function companionFlightEnded(vehicle) {
+  if (!usesCompanion(vehicle)) return false;
+  const raw = telemetryOf(vehicle.id);
+  return Boolean(raw) && raw.armed === false;
+}
+
+function releaseFinishedFlight(vehicle) {
+  if (!companionFlightEnded(vehicle)) return;
+  const flight = flightOf(vehicle.id);
+  if (flight.phase === "running" || flight.phase === "paused" || flight.phase === "rth" || flight.phase === "land") {
+    flight.phase = "done";
+  }
 }
 
 function highlightIndex(vehicle, flight) {
@@ -1693,15 +1945,25 @@ function highlightIndex(vehicle, flight) {
   return flight.targetIndex;
 }
 
+function flightActivity(vehicle, flight, tel) {
+  if (companionFlightEnded(vehicle)) return "idle";
+  const mode = String(tel?.mode || "").toUpperCase().split(".")[0];
+  if (mode === "LAND") return "land";
+  if (mode === "RTL") return "rth";
+  if (mode === "AUTO") return "running";
+  if (mode === "LOITER" || mode === "BRAKE") return "paused";
+  if (mode === "GUIDED" && Number(tel?.alt) > 1) return "paused";
+  if (flight.phase === "land") return "land";
+  if (flight.phase === "rth") return "rth";
+  if (flight.phase === "running") return "running";
+  if (flight.phase === "paused") return "paused";
+  return "idle";
+}
+
 function canEmergencyLand(vehicle, flight, tel) {
-  if (flight.busy) return false;
-  const phase = flight.phase;
-  if (!usesCompanion(vehicle)) return phase === "running" || phase === "paused" || phase === "rth";
-  if (!vehicleOnline(vehicle)) return false;
-  if (phase === "running" || phase === "paused" || phase === "rth" || phase === "land") return true;
-  const family = String(tel.mode || "").toUpperCase().split(".")[0];
-  if (["AUTO", "RTL", "LOITER", "BRAKE", "LAND"].includes(family)) return true;
-  return family === "GUIDED" && tel.alt !== null && tel.alt > 1;
+  if (flight.busy || flight.uploading) return false;
+  const activity = flightActivity(vehicle, flight, tel);
+  return activity === "running" || activity === "paused" || activity === "rth" || activity === "land";
 }
 
 function missionProgressText(vehicle, flight) {
@@ -1709,6 +1971,7 @@ function missionProgressText(vehicle, flight) {
   const total = mission?.waypoints?.length || 0;
   const mode = String((usesCompanion(vehicle) ? telemetryOf(vehicle.id)?.mode : flight.telemetry.mode) || "").toUpperCase();
   const family = mode.split(".")[0];
+  if (companionFlightEnded(vehicle)) return "—";
   if (family === "LAND" || flight.phase === "land") return "着陸中";
   if (family === "RTL" || flight.phase === "rth") return "RTH";
   const running = family === "AUTO" || flight.phase === "running" || flight.phase === "paused";

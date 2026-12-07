@@ -48,6 +48,9 @@ class VehicleLink:
         self._want_guided = False
         self._guided_sent = 0.0
         self._rtl_sent = 0.0
+        self._hovering = False
+        self._hold_sent = 0.0
+        self._hold_heading = None
         self._lock_yaw = False
         self._lock = threading.Lock()
         self._commands: queue.Queue[Command] = queue.Queue()
@@ -126,9 +129,7 @@ class VehicleLink:
         while time.time() < deadline and not self._stop.is_set():
             self._dispatch(master, mavutil)
             msg = master.recv_match(type="HEARTBEAT", blocking=True, timeout=0.5)
-            if msg is None or msg.get_srcSystem() == 255:
-                continue
-            if int(getattr(msg, "type", 0)) == mavutil.mavlink.MAV_TYPE_GCS:
+            if msg is None or not self._is_vehicle_heartbeat(mavutil, msg):
                 continue
             master.target_system = msg.get_srcSystem()
             master.target_component = msg.get_srcComponent()
@@ -155,15 +156,18 @@ class VehicleLink:
         if name == "upload":
             return self._upload(master, mavutil, payload["mission"])
         if name == "start":
+            self._hovering = False
             return self._start(master, mavutil)
         if name == "pause":
             return self._pause(master, mavutil, pause=True)
         if name == "resume":
             return self._pause(master, mavutil, pause=False)
         if name == "rth":
+            self._hovering = False
             return self._set_mode(master, mavutil, "RTL")
         if name == "land":
             # 現在位置で降下する。ホームには戻らない。着陸後の GUIDED は _settle_after_flight。
+            self._hovering = False
             return self._set_mode(master, mavutil, "LAND")
         if name == "home":
             return self._set_home(master, mavutil)
@@ -211,26 +215,50 @@ class VehicleLink:
                 0,
             )
 
+    def _is_vehicle_heartbeat(self, mavutil: Any, msg: Any) -> bool:
+        """Ignore GCS / gimbal / companion heartbeats that break mode display."""
+        if msg.get_srcSystem() == 255:
+            return False
+        if msg.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_GIMBAL:
+            return False
+        if int(getattr(msg, "type", 0)) in {
+            mavutil.mavlink.MAV_TYPE_GCS,
+            mavutil.mavlink.MAV_TYPE_GIMBAL,
+            mavutil.mavlink.MAV_TYPE_ADSB,
+            mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER,
+        }:
+            return False
+        if int(getattr(msg, "autopilot", 0)) == mavutil.mavlink.MAV_AUTOPILOT_INVALID:
+            return False
+        return True
+
+    def _flight_mode_name(self, mavutil: Any, msg: Any) -> str | None:
+        """Return a named flight mode, or None when pymavlink falls back to Mode(0x...)."""
+        try:
+            mode = mavutil.mode_string_v10(msg)
+        except Exception:
+            return None
+        if not mode or mode.startswith("Mode("):
+            return None
+        return mode
+
     def _ingest(self, master: Any, mavutil: Any, msg: Any) -> None:
         kind = msg.get_type()
         if kind in {"BAD_DATA", "UNKNOWN"}:
             return
-        if kind == "HEARTBEAT" and msg.get_srcSystem() != 255:
-            if int(getattr(msg, "type", 0)) == mavutil.mavlink.MAV_TYPE_GCS:
-                return
+        if kind == "HEARTBEAT" and self._is_vehicle_heartbeat(mavutil, msg):
             master.target_system = msg.get_srcSystem()
             master.target_component = msg.get_srcComponent()
             armed = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-            try:
-                mode = mavutil.mode_string_v10(msg)
-            except Exception:
-                mode = self.snapshot().get("mode")
-            self._set(
-                connected=True,
-                armed=armed,
-                mode=mode,
-                sysid=msg.get_srcSystem(),
-            )
+            mode = self._flight_mode_name(mavutil, msg)
+            fields: dict[str, Any] = {
+                "connected": True,
+                "armed": armed,
+                "sysid": msg.get_srcSystem(),
+            }
+            if mode is not None:
+                fields["mode"] = mode
+            self._set(**fields)
         elif kind == "GLOBAL_POSITION_INT":
             heading = None if int(msg.hdg) == 65535 else int(msg.hdg) / 100.0
             speed = ((msg.vx**2 + msg.vy**2) ** 0.5) / 100.0
@@ -366,7 +394,26 @@ class VehicleLink:
         state = self.snapshot()
         mode = self._mode_family(str(state.get("mode") or ""))
         armed = bool(state.get("armed"))
-        if armed and mode == "AUTO" and self._mission_state == mavutil.mavlink.MISSION_STATE_COMPLETE:
+        if self._hovering and not armed:
+            self._hovering = False
+            self._hold_heading = None
+        if self._hovering and armed:
+            # 帰還の着陸や LOITER へ戻されると、その場で降下する。GUIDED の速度 0 で止める。
+            now = time.monotonic()
+            if mode != "GUIDED":
+                if now - self._guided_sent >= 0.5 and self._send_mode(master, mavutil, "GUIDED"):
+                    self._guided_sent = now
+            elif now - self._hold_sent >= 0.2:
+                self._hold_velocity(master, mavutil)
+                self._hold_sent = now
+            self._was_armed = armed
+            return
+        if (
+            not self._hovering
+            and armed
+            and mode == "AUTO"
+            and self._mission_state == mavutil.mavlink.MISSION_STATE_COMPLETE
+        ):
             altitude = state.get("relative_alt")
             speed = state.get("speed") or 0
             on_ground = altitude is not None and altitude < 1 and speed < 1
@@ -402,23 +449,81 @@ class VehicleLink:
                 return {"ok": True, "command": "mode", "mode": current}
         return {"ok": False, "error": f"mode did not become {mode}", "command": "mode", "mode": self.snapshot().get("mode")}
 
-    def _pause(self, master: Any, mavutil: Any, pause: bool) -> dict[str, Any]:
-        master.mav.command_long_send(
+    def _hold_velocity(self, master: Any, mavutil: Any) -> None:
+        """GUIDED に速度 0 と、一時停止したときの機首を渡す。高度は指定しない。"""
+        mask = (
+            mavutil.mavlink.POSITION_TARGET_TYPEMASK_X_IGNORE
+            | mavutil.mavlink.POSITION_TARGET_TYPEMASK_Y_IGNORE
+            | mavutil.mavlink.POSITION_TARGET_TYPEMASK_Z_IGNORE
+            | mavutil.mavlink.POSITION_TARGET_TYPEMASK_AX_IGNORE
+            | mavutil.mavlink.POSITION_TARGET_TYPEMASK_AY_IGNORE
+            | mavutil.mavlink.POSITION_TARGET_TYPEMASK_AZ_IGNORE
+            | mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
+        )
+        yaw = 0.0
+        if self._hold_heading is None:
+            mask |= mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
+        else:
+            yaw = math.radians(float(self._hold_heading) % 360.0)
+        master.mav.set_position_target_global_int_send(
+            0,
             master.target_system,
             master.target_component,
-            mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE,
-            0,
-            0 if pause else 1,
-            0,
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            mask,
             0,
             0,
             0,
             0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            yaw,
             0,
         )
-        mode = self._set_mode(master, mavutil, "LOITER" if pause else "AUTO")
-        command = "pause" if pause else "resume"
-        return {"ok": bool(mode.get("ok")), "command": command, "mode": mode.get("mode")}
+
+    def _pause(self, master: Any, mavutil: Any, pause: bool) -> dict[str, Any]:
+        if not pause:
+            self._hovering = False
+            self._hold_heading = None
+            master.mav.command_long_send(
+                master.target_system,
+                master.target_component,
+                mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
+            mode = self._set_mode(master, mavutil, "AUTO")
+            return {"ok": bool(mode.get("ok")), "command": "resume", "mode": mode.get("mode")}
+
+        # 最後の WP からの帰還は一時停止を拒否し、降下目標を残す。
+        # LOITER や高度指定だと、その目標まで降りて着陸する。
+        # GUIDED で速度だけを 0 にし、高度も機首も変えない。
+        heading = self.snapshot().get("heading")
+        self._hold_heading = None if heading is None else float(heading)
+        self._hovering = True
+        guided = self._set_mode(master, mavutil, "GUIDED")
+        if not guided.get("ok"):
+            self._hovering = False
+            self._hold_heading = None
+            return {
+                "ok": False,
+                "command": "pause",
+                "mode": guided.get("mode"),
+                "error": guided.get("error") or "ホバリングに入れませんでした",
+            }
+        self._hold_velocity(master, mavutil)
+        self._hold_sent = time.monotonic()
+        self._pump(master, mavutil, 0.4)
+        return {"ok": True, "command": "pause", "mode": guided.get("mode")}
 
     def _start(self, master: Any, mavutil: Any) -> dict[str, Any]:
         if not self.snapshot().get("armed"):

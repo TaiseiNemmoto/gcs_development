@@ -37,6 +37,7 @@ export async function saveMission(mission) {
     body: JSON.stringify({
       name: mission.name.trim(),
       flight: mission.flight,
+      survey: mission.survey ?? null,
       waypoints: mission.waypoints,
     }),
   });

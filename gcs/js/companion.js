@@ -7,8 +7,11 @@ export async function companionPost(base, path, body) {
   const init = {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body ?? {}),
   };
+  // 空の {} を送ると、本文を読まない経路の次の要求が {}GET になって失敗する。
+  if (body !== undefined && body !== null && Object.keys(body).length > 0) {
+    init.body = JSON.stringify(body);
+  }
   let response;
   try {
     response = await fetch(url, init);

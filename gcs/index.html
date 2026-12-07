@@ -37,6 +37,43 @@
                 </label>
                 <select id="mission-select"></select>
                 <p id="mission-mode" class="mission-mode">新規ミッション</p>
+                <div class="field">
+                  <span>作成方法</span>
+                  <div class="choice-row">
+                    <label class="choice"><input type="radio" name="plan-mode" value="waypoint" checked /> ウェイポイント</label>
+                    <label class="choice"><input type="radio" name="plan-mode" value="area" /> エリアマッピング</label>
+                  </div>
+                </div>
+                <div id="area-fields" class="area-fields hidden">
+                  <label class="field">ラップ率 (%)
+                    <input id="area-overlap" type="number" min="10" max="90" step="1" value="70" />
+                  </label>
+                  <label class="field">水平画角 (°)
+                    <input id="area-hfov" type="number" min="10" max="140" step="1" value="70" />
+                  </label>
+                  <label class="field">垂直画角 (°)
+                    <input id="area-vfov" type="number" min="10" max="120" step="1" value="50" />
+                  </label>
+                  <div class="field">
+                    <span>端の処理</span>
+                    <div class="choice-row choice-stack">
+                      <div class="choice-line">
+                        <label class="choice"><input type="radio" name="area-edge" value="flight" /> 飛行範囲</label>
+                        <span class="help" tabindex="0">?<span class="help-note" popover="manual">飛行範囲は経路が外周上を飛びます。カメラは下向きです。</span></span>
+                      </div>
+                      <div class="choice-line">
+                        <label class="choice"><input type="radio" name="area-edge" value="photo" /> 写真の撮影範囲</label>
+                        <span class="help" tabindex="0">?<span class="help-note" popover="manual">撮影範囲は写真の端が外周を飛びます。カメラは下向きです。</span></span>
+                      </div>
+                      <div class="choice-line">
+                        <label class="choice"><input type="radio" name="area-edge" value="ortho" checked /> オルソ撮影範囲</label>
+                        <span class="help" tabindex="0">?<span class="help-note" popover="manual">オルソ撮影範囲は外周の外を写真1枚分飛びます。カメラは下向きです。</span></span>
+                      </div>
+                    </div>
+                  </div>
+                  <p id="area-note" class="hint"></p>
+                  <button id="area-undo" class="button" type="button">最後の頂点を削除</button>
+                </div>
                 <dl class="flight-stats">
                   <div><dt>飛行距離</dt><dd id="flight-distance">0 m</dd></div>
                   <div><dt>飛行時間</dt><dd id="flight-time">0:00</dd></div>
@@ -76,6 +113,7 @@
                 <p id="mission-save-note" class="hint"></p>
               </div>
               <div id="wp-tab" class="mission-tab-panel hidden">
+                <p id="wp-lock-note" class="hint hidden">エリアマッピング中は編集できません</p>
                 <select id="wp-picker">
                   <option value="list">リスト</option>
                 </select>
@@ -132,6 +170,10 @@
                   </div>
                   <p class="hint">実施順は高度、向き、ジンバル角度、カメラアクションです。</p>
                   <button id="wp-delete" class="button danger" type="button">削除</button>
+                </div>
+                <div class="wp-nav">
+                  <button id="wp-prev" class="button" type="button" disabled>前のWP</button>
+                  <button id="wp-next" class="button" type="button" disabled>次のWP</button>
                 </div>
               </div>
           </aside>

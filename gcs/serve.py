@@ -181,6 +181,13 @@ class Handler(SimpleHTTPRequestHandler):
         else:
             status = 200
         mission = {"id": record_id, "name": name, "flight": flight, "waypoints": points}
+        if "survey" in incoming:
+            survey = survey_settings(incoming.get("survey"))
+            if incoming.get("survey") is not None and survey is None:
+                self.send_json(400, {"error": "エリア設定が不正です"})
+                return
+            if survey is not None:
+                mission["survey"] = survey
         write_record(MISSION, record_id, mission)
         self.send_json(status, mission)
 
@@ -237,6 +244,42 @@ def safe_id(value):
 
 CAMERA_ACTIONS = {"none", "photo", "interval-start", "interval-stop", "video-start", "video-stop"}
 INTERVAL_KINDS = {"distance", "time"}
+
+
+def survey_settings(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        overlap = float(raw.get("overlap", 70))
+        hfov = float(raw.get("hfov", 70))
+        vfov = float(raw.get("vfov", 50))
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(value) for value in (overlap, hfov, vfov)):
+        return None
+    if not (10 <= overlap <= 90 and 10 <= hfov <= 140 and 10 <= vfov <= 120):
+        return None
+    edge = raw.get("edge") or "ortho"
+    if edge not in {"flight", "photo", "ortho"}:
+        return None
+    points = raw.get("polygon")
+    if not isinstance(points, list) or len(points) < 3:
+        return None
+    polygon = []
+    for point in points:
+        if not isinstance(point, dict):
+            return None
+        try:
+            lat = float(point["lat"])
+            lon = float(point["lon"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+            return None
+        polygon.append({"lat": lat, "lon": lon})
+    return {"overlap": overlap, "hfov": hfov, "vfov": vfov, "edge": edge, "polygon": polygon}
 
 
 def flight_settings(raw):

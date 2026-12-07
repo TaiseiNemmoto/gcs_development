@@ -68,23 +68,32 @@ def _handler_factory(app: App) -> type[BaseHTTPRequestHandler]:
             elif path == "/missions/fetch":
                 self._fetch()
             elif path == "/missions/upload":
-                self._upload()
+                if self._consume_body():
+                    self._upload()
             elif path == "/commands/mission/start":
-                self._command("start")
+                if self._consume_body():
+                    self._command("start")
             elif path == "/commands/mission/pause":
-                self._command("pause")
+                if self._consume_body():
+                    self._command("pause")
             elif path == "/commands/mission/resume":
-                self._command("resume")
+                if self._consume_body():
+                    self._command("resume")
             elif path == "/commands/rth":
-                self._command("rth")
+                if self._consume_body():
+                    self._command("rth")
             elif path == "/commands/land":
-                self._command("land")
+                if self._consume_body():
+                    self._command("land")
             elif path == "/commands/home":
-                self._command("home")
+                if self._consume_body():
+                    self._command("home")
             elif path == "/commands/arm":
-                self._command("arm")
+                if self._consume_body():
+                    self._command("arm")
             elif path == "/commands/disarm":
-                self._command("disarm")
+                if self._consume_body():
+                    self._command("disarm")
             elif path == "/commands/mode":
                 body = self._read_json()
                 if body is None:
@@ -95,7 +104,8 @@ def _handler_factory(app: App) -> type[BaseHTTPRequestHandler]:
                     return
                 self._command("mode", {"mode": mode})
             else:
-                self._json(404, {"ok": False, "error": "not found"})
+                if self._consume_body():
+                    self._json(404, {"ok": False, "error": "not found"})
 
         def _save_body(self) -> None:
             raw = self._read_body()
@@ -165,6 +175,9 @@ def _handler_factory(app: App) -> type[BaseHTTPRequestHandler]:
                 self._json(400, {"ok": False, "error": "JSON body must be an object"})
                 return None
             return body
+
+        def _consume_body(self) -> bool:
+            return self._read_body() is not None
 
         def _read_body(self) -> bytes | None:
             length = int(self.headers.get("Content-Length") or "0")

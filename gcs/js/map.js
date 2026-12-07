@@ -1,4 +1,24 @@
+import { haversine } from "./geo.js";
+
 const TILE = 256;
+
+function formatMeters(meters) {
+  if (!(meters > 0)) return "0 m";
+  if (meters >= 1000) {
+    const km = meters / 1000;
+    const digits = km >= 10 ? 0 : 1;
+    return `${km.toFixed(digits)} km`;
+  }
+  if (meters >= 100) return `${Math.round(meters)} m`;
+  return `${meters.toFixed(1)} m`;
+}
+
+function niceDistance(meters) {
+  const power = 10 ** Math.floor(Math.log10(Math.max(meters, 1)));
+  const fraction = meters / power;
+  const nice = fraction >= 5 ? 5 : fraction >= 2 ? 2 : 1;
+  return nice * power;
+}
 
 function project(lon, lat, zoom) {
   const sin = Math.sin((lat * Math.PI) / 180);
@@ -40,11 +60,37 @@ export function createMap(root, options = {}) {
   zoomOut.textContent = "－";
   zoomOut.setAttribute("aria-label", "縮小");
   zoomBox.append(zoomIn, zoomOut);
-  root.append(tiles, svg, credit, locate, zoomBox);
+  const tools = document.createElement("div");
+  tools.className = "map-tools";
+  const measureButton = document.createElement("button");
+  measureButton.type = "button";
+  measureButton.className = "map-measure";
+  measureButton.textContent = "2点間の距離を計測";
+  measureButton.setAttribute("aria-pressed", "false");
+  const clearPins = document.createElement("button");
+  clearPins.type = "button";
+  clearPins.className = "map-pin-clear";
+  clearPins.textContent = "ピン削除";
+  clearPins.disabled = true;
+  const distanceReadout = document.createElement("p");
+  distanceReadout.className = "map-distance";
+  distanceReadout.hidden = true;
+  const scale = document.createElement("div");
+  scale.className = "map-scale";
+  const scaleLabel = document.createElement("span");
+  scaleLabel.className = "map-scale-label";
+  const scaleBar = document.createElement("span");
+  scaleBar.className = "map-scale-bar";
+  scale.append(scaleLabel, scaleBar);
+  tools.append(measureButton, clearPins, distanceReadout);
+  root.append(tiles, svg, credit, locate, zoomBox, scale, tools);
 
   let zoom = 15;
   let center = { lon: 140.455399, lat: 35.905181 };
   let points = [];
+  let polygon = [];
+  let outline = [];
+  let editPolygon = false;
   let craft = null;
   let home = null;
   let fleet = null;
@@ -53,6 +99,8 @@ export function createMap(root, options = {}) {
   let pointDrag = null;
   let selectedIndex = -1;
   let planner = null;
+  let measuring = false;
+  let measurePins = [];
 
   function size() {
     return { width: root.clientWidth, height: root.clientHeight };
@@ -208,7 +256,34 @@ export function createMap(root, options = {}) {
     svg.replaceChildren();
     if (fleet) {
       renderFleet();
+      drawMeasure();
       return;
+    }
+    if (polygon.length > 0) {
+      const ring = outline.length >= 3 ? [...outline, outline[0]] : outline;
+      if (ring.length >= 2) {
+        const shape = document.createElementNS(svg.namespaceURI, "polyline");
+        shape.setAttribute(
+          "points",
+          ring
+            .map((point) => {
+              const screen = toScreen(point.lon, point.lat);
+              return `${screen.x},${screen.y}`;
+            })
+            .join(" "),
+        );
+        shape.setAttribute("class", "area-line");
+        svg.append(shape);
+      }
+      polygon.forEach((point) => {
+        const screen = toScreen(point.lon, point.lat);
+        const dot = document.createElementNS(svg.namespaceURI, "circle");
+        dot.setAttribute("cx", String(screen.x));
+        dot.setAttribute("cy", String(screen.y));
+        dot.setAttribute("r", "8");
+        dot.setAttribute("class", "area-vertex");
+        svg.append(dot);
+      });
     }
     if (home && points.length > 0) {
       const from = toScreen(home.lon, home.lat);
@@ -290,6 +365,59 @@ export function createMap(root, options = {}) {
       group.append(dot);
       svg.append(group);
     }
+    drawMeasure();
+  }
+
+  function drawMeasure() {
+    if (measurePins.length === 0) return;
+    if (measurePins.length === 2) {
+      const from = toScreen(measurePins[0].lon, measurePins[0].lat);
+      const to = toScreen(measurePins[1].lon, measurePins[1].lat);
+      const line = document.createElementNS(svg.namespaceURI, "line");
+      line.setAttribute("x1", String(from.x));
+      line.setAttribute("y1", String(from.y));
+      line.setAttribute("x2", String(to.x));
+      line.setAttribute("y2", String(to.y));
+      line.setAttribute("class", "measure-line");
+      svg.append(line);
+      const label = document.createElementNS(svg.namespaceURI, "text");
+      label.textContent = formatMeters(haversine(measurePins[0], measurePins[1]));
+      label.setAttribute("x", String((from.x + to.x) / 2));
+      label.setAttribute("y", String((from.y + to.y) / 2 - 8));
+      label.setAttribute("text-anchor", "middle");
+      label.setAttribute("class", "measure-label");
+      svg.append(label);
+    }
+    measurePins.forEach((point) => {
+      const screen = toScreen(point.lon, point.lat);
+      const pin = document.createElementNS(svg.namespaceURI, "circle");
+      pin.setAttribute("cx", String(screen.x));
+      pin.setAttribute("cy", String(screen.y));
+      pin.setAttribute("r", "8");
+      pin.setAttribute("class", "measure-pin");
+      svg.append(pin);
+    });
+  }
+
+  function syncMeasure() {
+    clearPins.disabled = measurePins.length === 0;
+    if (measurePins.length === 2) {
+      distanceReadout.hidden = false;
+      distanceReadout.textContent = formatMeters(haversine(measurePins[0], measurePins[1]));
+      return;
+    }
+    distanceReadout.hidden = true;
+    distanceReadout.textContent = "";
+  }
+
+  function updateScale() {
+    const scaleFactor = TILE * 2 ** zoom;
+    const metersPerDegLon = 111320 * Math.cos((center.lat * Math.PI) / 180);
+    const metersPerPixel = metersPerDegLon / (scaleFactor / 360);
+    const length = niceDistance(metersPerPixel * 100);
+    const width = Math.max(24, Math.min(160, length / metersPerPixel));
+    scaleLabel.textContent = formatMeters(length);
+    scaleBar.style.width = `${width}px`;
   }
 
   function syncControls() {
@@ -300,6 +428,7 @@ export function createMap(root, options = {}) {
 
   function render() {
     syncControls();
+    updateScale();
     if (size().width < 8) return;
     renderTiles();
     renderOverlay();
@@ -410,23 +539,50 @@ export function createMap(root, options = {}) {
     renderOverlay();
   }
 
-  function hitWaypoint(clientX, clientY) {
+  function hitPointList(list, clientX, clientY, radius) {
     const rect = root.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
     let found = -1;
-    points.forEach((point, index) => {
+    list.forEach((point, index) => {
       const screen = toScreen(point.lon, point.lat);
-      if (Math.hypot(screen.x - x, screen.y - y) <= 14) found = index;
+      if (Math.hypot(screen.x - x, screen.y - y) <= radius) found = index;
     });
     return found;
   }
 
+  function hitWaypoint(clientX, clientY) {
+    return hitPointList(points, clientX, clientY, 14);
+  }
+
+  function setMeasuring(next) {
+    measuring = next;
+    measureButton.classList.toggle("is-on", measuring);
+    measureButton.setAttribute("aria-pressed", String(measuring));
+    root.classList.toggle("is-measuring", measuring);
+  }
+
+  measureButton.addEventListener("click", () => {
+    setMeasuring(!measuring);
+  });
+  clearPins.addEventListener("click", () => {
+    measurePins = [];
+    syncMeasure();
+    renderOverlay();
+  });
+
   root.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
-    const index = planner ? hitWaypoint(event.clientX, event.clientY) : -1;
+    if (event.target.closest("button, .map-tools, .map-scale")) return;
+    const polygonIndex = editPolygon && !measuring ? hitPointList(polygon, event.clientX, event.clientY, 12) : -1;
+    if (polygonIndex >= 0) {
+      pointDrag = { kind: "polygon", index: polygonIndex, x: event.clientX, y: event.clientY, moved: false };
+      root.setPointerCapture(event.pointerId);
+      return;
+    }
+    const index = planner && !editPolygon && !measuring ? hitWaypoint(event.clientX, event.clientY) : -1;
     if (index >= 0) {
-      pointDrag = { index, x: event.clientX, y: event.clientY, moved: false };
+      pointDrag = { kind: "route", index, x: event.clientX, y: event.clientY, moved: false };
       root.setPointerCapture(event.pointerId);
       return;
     }
@@ -439,12 +595,14 @@ export function createMap(root, options = {}) {
       if (Math.hypot(event.clientX - pointDrag.x, event.clientY - pointDrag.y) > 4) pointDrag.moved = true;
       if (!pointDrag.moved) return;
       const next = clientToLonLat(event.clientX, event.clientY);
-      const point = points[pointDrag.index];
+      const list = pointDrag.kind === "polygon" ? polygon : points;
+      const point = list[pointDrag.index];
       if (!point) return;
       point.lon = next.lon;
       point.lat = next.lat;
       renderOverlay();
-      planner?.onMove?.(pointDrag.index, next.lon, next.lat);
+      if (pointDrag.kind === "polygon") planner?.onPolygonMove?.(pointDrag.index, next.lon, next.lat);
+      else planner?.onMove?.(pointDrag.index, next.lon, next.lat);
       return;
     }
     if (!drag) return;
@@ -461,9 +619,15 @@ export function createMap(root, options = {}) {
       if (!moved) planner?.onSelect?.(index);
       return;
     }
-    if (drag && !drag.moved && planner) {
+    if (drag && !drag.moved) {
       const next = clientToLonLat(event.clientX, event.clientY);
-      planner.onClick?.(next.lon, next.lat);
+      if (measuring) {
+        if (measurePins.length >= 2) measurePins = [];
+        measurePins.push({ lat: next.lat, lon: next.lon });
+        syncMeasure();
+        renderOverlay();
+        if (measurePins.length >= 2) setMeasuring(false);
+      } else planner?.onClick?.(next.lon, next.lat);
     }
     drag = null;
   });
@@ -505,6 +669,12 @@ export function createMap(root, options = {}) {
     },
     setPlanner(next) {
       planner = next;
+    },
+    setPolygon(next, options = {}) {
+      polygon = next || [];
+      outline = options.outline || [];
+      editPolygon = Boolean(options.edit);
+      render();
     },
     setCraft(nextCraft) {
       craft = nextCraft;
