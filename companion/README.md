@@ -1,6 +1,6 @@
 # Companion
 
-機体側の Python です。MAVLink は mavlink-router の UDP を受け、GCS とは HTTP と MQTT で話します。スティック用の WebSocket は入れていません。
+機体側の Python です。MAVLink は mavlink-router の UDP を受け、GCS とは HTTP、MQTT、スティック入力用の WebSocket で話します。
 
 図の通り、SITL とコンパニオンは 1 対 1 です。GCS に登録する Companion URL は固定です。機体 1 は `http://127.0.0.1:8080`、機体 2 は `http://127.0.0.1:8081`、以降は 1 つずつ増えます。
 
@@ -22,6 +22,10 @@ MQTT の待受はコンパニオン自身ではなくブローカーです。検
 アプリ心拍は 1 秒、テレメトリは 5 Hz。心拍トピックだけ retain します。GCS は心拍の `ts` が 3 秒より古い、または届かないとき未接続にします。
 
 テレメトリの機体側フィールドは `lat` `lon` `alt` `relative_alt` `speed` `heading` `battery` `satellites` `mode` `armed` `mission_seq` `mission_count` `connected` `home_lat` `home_lon` `home_alt` です。`alt` と `home_alt` は AMSL（m）、`relative_alt` は対地高度（m）です。画面の高度には `relative_alt` を使います。速度は m/s、バッテリーは残量 % です。ホームは機体が決めるまで `null` で、決まったあとは 5 Hz のテレメトリに最新値を載せます。
+
+`mission_seq` は機首・ジンバル・カメラのコマンドも含む MAVLink の項目番号です。進捗には `mission_phase`（`takeoff` `waypoint` `return`）、`waypoint_number`（向かっているウェイポイントの 1 始まりの番号。離陸中は 0、帰還中は総数）、`waypoint_count` を使います。機体上のミッションが分からないときは `mission_phase` と `waypoint_number` が `null`、`waypoint_count` が 0 です。
+
+`control_active` はバーチャルコントローラーで介入中か、`control_connected` はスティック入力の WebSocket がつながっているかを表します。
 
 これはプロセス生存の心拍です。フライトコントローラとの MAVLink HEARTBEAT は別で、ルーター経由の UDP 上に残します。
 
@@ -88,5 +92,17 @@ GCS 側が URL を配るときは `POST /missions/fetch`。
 | POST | `/commands/home` | 現在位置をホームにする |
 
 機体リンクが無いコマンドは 409、ミッション拒否は 502 です。
+
+## 遠隔操作
+
+1. `POST /commands/control/start` で介入します。対地高度 1 m を超えて飛行中で、AUTO か一時停止中のときだけ受け付け、GUIDED にしてホバリングします。
+2. 同じポートの WebSocket `/control` へ `{ "forward": 1, "right": 0, "up": 0, "yaw": 0 }` を 10 Hz で送ります。各値は -1 から 1 で、機首基準の前、右、上、右旋回が正です。接続できるのは 1 つだけで、最初に `{"type":"ready"}` か `{"type":"refused","error":"..."}` を返します。
+3. `POST /commands/control/stop` で速度を 0 にして AUTO に戻します。戻せなかったときは介入を続けます。
+
+入力が 0.5 秒途絶えるか WebSocket が切れると、速度 0 でホバリングします。3 秒入力が無い接続は閉じます。介入中に RTH、緊急着陸、外部からのモード変更、ディスアームがあると介入を終えます。介入中のミッション開始・一時停止・再開・アップロード・ホーム設定は受け付けません。
+
+上限は環境変数 `CONTROL_SPEED_MPS`（水平、既定 5）、`CONTROL_CLIMB_MPS`（上下、既定 2）、`CONTROL_YAW_DPS`（旋回 °/s、既定 45）で変えます。対地高度 2 m 以下では下降しません。設定中の値は `GET /health` の `control` で読めます。
+
+## 接続
 
 `GET /health` の `telemetry_topic` と `heartbeat_topic`、`mqtt_ws_port` を使い、WebSocket URL は Companion URL のホストにポート `mqtt_ws_port` を付けます。例: Companion が `http://127.0.0.1:8080` なら `ws://127.0.0.1:9001`。

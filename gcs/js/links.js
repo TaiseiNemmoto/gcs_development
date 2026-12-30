@@ -32,6 +32,10 @@ export function missionInfo(vehicleId) {
   return watchers.get(vehicleId)?.mission ?? null;
 }
 
+export function controlLimits(vehicleId) {
+  return watchers.get(vehicleId)?.control ?? null;
+}
+
 function startWatcher(id, url) {
   const watcher = {
     url,
@@ -39,6 +43,7 @@ function startWatcher(id, url) {
     heartbeatTs: null,
     telemetry: null,
     mission: null,
+    control: null,
     topicsKey: "",
     socket: null,
     timer: 0,
@@ -58,6 +63,7 @@ function startWatcher(id, url) {
       if (!Number.isInteger(port) || port <= 0 || !telemetryTopic || !heartbeatTopic) {
         throw new Error("health fields");
       }
+      watcher.control = info.control && typeof info.control === "object" ? info.control : null;
       const mission = info.mission;
       watcher.mission =
         mission && typeof mission === "object"

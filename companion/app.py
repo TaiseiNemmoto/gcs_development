@@ -4,15 +4,25 @@ import threading
 
 from config import load_settings
 from http_api import App, serve
-from mission import MissionStore
+from mission import MissionError, MissionStore
 from mqtt_io import MqttBus
-from vehicle import VehicleLink
+from vehicle import ControlLimits, VehicleLink
 
 
 def main() -> None:
     settings = load_settings()
     store = MissionStore(settings.mission_dir)
-    vehicle = VehicleLink(settings.mavlink_url, arm_force=settings.arm_force)
+    try:
+        stored = store.load()
+    except (OSError, ValueError, MissionError) as exc:
+        print(f"[companion] stored mission ignored: {exc}", flush=True)
+        stored = None
+    vehicle = VehicleLink(
+        settings.mavlink_url,
+        arm_force=settings.arm_force,
+        stored_mission=stored.mission if stored else None,
+        limits=ControlLimits(settings.control_speed_mps, settings.control_climb_mps, settings.control_yaw_dps),
+    )
     mqtt = MqttBus(settings, vehicle.snapshot)
     if settings.mavlink_enabled:
         vehicle.start()

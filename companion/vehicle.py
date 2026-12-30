@@ -4,6 +4,7 @@ import math
 import queue
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from mission import Mission, MissionItem, Waypoint
@@ -28,6 +29,11 @@ def blank_state() -> dict[str, Any]:
         "armed": False,
         "mission_seq": 0,
         "mission_count": 0,
+        "mission_phase": None,
+        "waypoint_number": None,
+        "waypoint_count": 0,
+        "control_active": False,
+        "control_connected": False,
         "home_lat": None,
         "home_lon": None,
         "home_alt": None,
@@ -35,13 +41,99 @@ def blank_state() -> dict[str, Any]:
     }
 
 
+NAV_WAYPOINT = 16
+NAV_TAKEOFFS = {22, 84}
+
+
+class MissionLayout:
+    """MAVLink のミッション項目番号を、画面のウェイポイント番号へ対応づける。"""
+
+    def __init__(self, items: list[MissionItem]) -> None:
+        # 項目 0 はホーム。ArduPilot の MISSION_CURRENT.total はホームを含まない。
+        self.total = max(0, len(items) - 1)
+        self.waypoint_seqs = [seq for seq, item in enumerate(items) if seq > 0 and item.command == NAV_WAYPOINT]
+        first = self.waypoint_seqs[0] if self.waypoint_seqs else len(items)
+        self.takeoff_seq = max(
+            (seq for seq, item in enumerate(items[:first]) if seq > 0 and item.command in NAV_TAKEOFFS),
+            default=0,
+        )
+
+    def progress(self, seq: int) -> dict[str, Any]:
+        count = len(self.waypoint_seqs)
+        if count == 0:
+            return unknown_progress()
+        if seq <= self.takeoff_seq:
+            return {"mission_phase": "takeoff", "waypoint_number": 0, "waypoint_count": count}
+        # 機首・ジンバル・カメラの項目は、その直後のウェイポイントへ向かう区間に含める。
+        for number, waypoint_seq in enumerate(self.waypoint_seqs, start=1):
+            if seq <= waypoint_seq:
+                return {"mission_phase": "waypoint", "waypoint_number": number, "waypoint_count": count}
+        return {"mission_phase": "return", "waypoint_number": count, "waypoint_count": count}
+
+
+def unknown_progress() -> dict[str, Any]:
+    return {"mission_phase": None, "waypoint_number": None, "waypoint_count": 0}
+
+
+CONTROL_PERIOD_SEC = 0.1
+CONTROL_INPUT_TIMEOUT_SEC = 0.5
+CONTROL_MIN_ALT_M = 2.0
+CONTROL_START_ALT_M = 1.0
+NEUTRAL_STICK = (0.0, 0.0, 0.0, 0.0)
+
+
+@dataclass(frozen=True)
+class ControlLimits:
+    speed_mps: float = 5.0
+    climb_mps: float = 2.0
+    yaw_dps: float = 45.0
+
+
+def control_velocity(
+    stick: tuple[float, float, float, float],
+    limits: ControlLimits,
+    heading_deg: float | None,
+    altitude_m: float | None,
+) -> tuple[float, float, float, float]:
+    """機首基準の入力 (-1..1) を、北・東・下の速度 (m/s) と旋回速度 (rad/s) にする。"""
+    forward, right, up, yaw = stick
+    length = math.hypot(forward, right)
+    if length > 1:
+        forward, right = forward / length, right / length
+    north = east = 0.0
+    if heading_deg is not None:
+        angle = math.radians(heading_deg)
+        north = (forward * math.cos(angle) - right * math.sin(angle)) * limits.speed_mps
+        east = (forward * math.sin(angle) + right * math.cos(angle)) * limits.speed_mps
+    climb = up * limits.climb_mps
+    if climb < 0:
+        margin = 0.0 if altitude_m is None else altitude_m - CONTROL_MIN_ALT_M
+        # 下限の手前で減速し、行き過ぎを抑える。
+        climb = 0.0 if margin <= 0 else -min(-climb, max(0.2, margin * 0.5))
+    return north, east, -climb, math.radians(yaw * limits.yaw_dps)
+
+
 class VehicleLink:
     """MAVLink session to mavlink-router. Commands run on this thread only."""
 
-    def __init__(self, url: str, arm_force: bool = False) -> None:
+    def __init__(
+        self,
+        url: str,
+        arm_force: bool = False,
+        stored_mission: Mission | None = None,
+        limits: ControlLimits | None = None,
+    ) -> None:
         self.url = url
         self.arm_force = arm_force
         self._state = blank_state()
+        self._limits = limits or ControlLimits()
+        self._control = False
+        self._control_sent = 0.0
+        self._stick = NEUTRAL_STICK
+        self._stick_at = 0.0
+        self._stick_owner: object | None = None
+        self._layout: MissionLayout | None = None
+        self._stored_mission = stored_mission
         self._last_status = ""
         self._was_armed = False
         self._mission_state = None
@@ -76,6 +168,49 @@ class VehicleLink:
         except queue.Empty:
             return {"ok": False, "error": "command timed out", "command": name}
 
+    def control_limits(self) -> dict[str, float]:
+        return {
+            "speed_mps": self._limits.speed_mps,
+            "climb_mps": self._limits.climb_mps,
+            "yaw_dps": self._limits.yaw_dps,
+            "min_alt_m": CONTROL_MIN_ALT_M,
+            "start_alt_m": CONTROL_START_ALT_M,
+            "input_timeout_sec": CONTROL_INPUT_TIMEOUT_SEC,
+        }
+
+    def attach_stick(self, owner: object) -> str | None:
+        """スティック入力の送り手を 1 つだけ受け付ける。断るときは理由を返す。"""
+        with self._lock:
+            if not self._state["control_active"]:
+                return "介入中ではありません"
+            if self._stick_owner is not None:
+                return "別の画面が操作中です"
+            self._stick_owner = owner
+            self._stick = NEUTRAL_STICK
+            self._stick_at = 0.0
+            self._state["control_connected"] = True
+        return None
+
+    def detach_stick(self, owner: object) -> None:
+        with self._lock:
+            if self._stick_owner is not owner:
+                return
+            self._stick_owner = None
+            self._stick = NEUTRAL_STICK
+            self._stick_at = 0.0
+            self._state["control_connected"] = False
+
+    def owns_stick(self, owner: object) -> bool:
+        with self._lock:
+            return self._stick_owner is owner
+
+    def set_stick(self, owner: object, stick: tuple[float, float, float, float]) -> None:
+        clamped = tuple(max(-1.0, min(1.0, float(value))) for value in stick)
+        with self._lock:
+            if self._stick_owner is owner:
+                self._stick = clamped
+                self._stick_at = time.monotonic()
+
     def _set(self, **fields: Any) -> None:
         with self._lock:
             self._state.update(fields)
@@ -102,6 +237,7 @@ class VehicleLink:
                 self._mission_state = None
                 self._want_guided = False
                 self._request_rates(master, mavutil)
+                self._restore_layout(master, mavutil)
                 last_hb = 0.0
                 while not self._stop.is_set():
                     self._dispatch(master, mavutil)
@@ -109,9 +245,10 @@ class VehicleLink:
                     if now - last_hb >= 1:
                         self._send_heartbeat(master, mavutil)
                         last_hb = now
-                    msg = master.recv_match(blocking=True, timeout=0.2)
+                    msg = master.recv_match(blocking=True, timeout=0.05 if self._control else 0.2)
                     if msg is not None:
                         self._ingest(master, mavutil, msg)
+                    self._drive_control(master, mavutil)
                     self._settle_after_flight(master, mavutil)
             except Exception as exc:
                 print(f"[mavlink] link error: {exc}", flush=True)
@@ -153,6 +290,19 @@ class VehicleLink:
             done.put(result)
 
     def _handle(self, master: Any, mavutil: Any, name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if name == "control_start":
+            return self._control_start(master, mavutil)
+        if name == "control_stop":
+            return self._control_stop(master, mavutil)
+        if self._control:
+            if name in {"upload", "start", "pause", "resume", "home"}:
+                return {"ok": False, "error": "遠隔操作中は実行できません", "command": name}
+            if name in {"rth", "land", "mode"}:
+                target = {"rth": "RTL", "land": "LAND"}.get(name) or str(payload.get("mode") or "")
+                result = self._set_mode(master, mavutil, target)
+                if self._mode_family(str(self.snapshot().get("mode") or "")) != "GUIDED":
+                    self._end_control()
+                return result
         if name == "upload":
             return self._upload(master, mavutil, payload["mission"])
         if name == "start":
@@ -300,6 +450,12 @@ class VehicleLink:
             total = getattr(msg, "total", None)
             if total:
                 fields["mission_count"] = int(total)
+            layout = self._layout
+            # 機体上の項目数が合わないときは、別のミッションが入っているとみなす。
+            if layout is not None and (not total or int(total) in {layout.total, layout.total + 1}):
+                fields.update(layout.progress(int(msg.seq)))
+            else:
+                fields.update(unknown_progress())
             state_id = getattr(msg, "mission_state", None)
             if state_id is not None:
                 self._mission_state = int(state_id)
@@ -525,6 +681,105 @@ class VehicleLink:
         self._pump(master, mavutil, 0.4)
         return {"ok": True, "command": "pause", "mode": guided.get("mode")}
 
+    def _control_start(self, master: Any, mavutil: Any) -> dict[str, Any]:
+        state = self.snapshot()
+        mode = self._mode_family(str(state.get("mode") or ""))
+        if self._control:
+            return {"ok": True, "command": "control_start", "mode": mode}
+        altitude = state.get("relative_alt")
+        airborne = bool(state.get("armed")) and altitude is not None and altitude > CONTROL_START_ALT_M
+        paused = self._hovering or mode in {"LOITER", "BRAKE"} or (mode == "GUIDED" and state.get("mission_count", 0) > 0)
+        if not airborne or not (mode == "AUTO" or paused):
+            return {"ok": False, "command": "control_start", "error": "介入できるのは自律飛行中か一時停止中だけです"}
+        if mode != "GUIDED":
+            guided = self._set_mode(master, mavutil, "GUIDED")
+            if not guided.get("ok"):
+                return {"ok": False, "command": "control_start", "error": guided.get("error") or "GUIDED に入れませんでした"}
+        self._hovering = False
+        self._hold_heading = None
+        self._control = True
+        self._end_stick()
+        self._set(control_active=True)
+        self._send_velocity(master, mavutil, NEUTRAL_STICK)
+        print("[control] started", flush=True)
+        return {"ok": True, "command": "control_start", "mode": "GUIDED"}
+
+    def _control_stop(self, master: Any, mavutil: Any) -> dict[str, Any]:
+        if not self._control:
+            return {"ok": False, "command": "control_stop", "error": "介入中ではありません"}
+        with self._lock:
+            self._stick = NEUTRAL_STICK
+            self._stick_at = 0.0
+        self._send_velocity(master, mavutil, NEUTRAL_STICK)
+        self._pump(master, mavutil, 0.2)
+        mode = self._set_mode(master, mavutil, "AUTO")
+        if not mode.get("ok"):
+            return {"ok": False, "command": "control_stop", "error": mode.get("error") or "AUTO に戻せませんでした"}
+        self._end_control()
+        return {"ok": True, "command": "control_stop", "mode": mode.get("mode")}
+
+    def _end_stick(self) -> None:
+        with self._lock:
+            self._stick_owner = None
+            self._stick = NEUTRAL_STICK
+            self._stick_at = 0.0
+            self._state["control_connected"] = False
+
+    def _end_control(self) -> None:
+        self._control = False
+        self._end_stick()
+        self._set(control_active=False)
+        print("[control] ended", flush=True)
+
+    def _drive_control(self, master: Any, mavutil: Any) -> None:
+        if not self._control:
+            return
+        state = self.snapshot()
+        if not state.get("armed") or self._mode_family(str(state.get("mode") or "")) != "GUIDED":
+            self._end_control()
+            return
+        now = time.monotonic()
+        if now - self._control_sent < CONTROL_PERIOD_SEC:
+            return
+        with self._lock:
+            fresh = self._stick_owner is not None and now - self._stick_at <= CONTROL_INPUT_TIMEOUT_SEC
+            stick = self._stick if fresh else NEUTRAL_STICK
+        self._send_velocity(master, mavutil, stick)
+
+    def _send_velocity(self, master: Any, mavutil: Any, stick: tuple[float, float, float, float]) -> None:
+        # SET_POSITION_TARGET_GLOBAL_INT の速度は北・東・下で渡す。旋回速度 0 で機首を保つ。
+        state = self.snapshot()
+        north, east, down, yaw_rate = control_velocity(stick, self._limits, state.get("heading"), state.get("relative_alt"))
+        mav = mavutil.mavlink
+        mask = (
+            mav.POSITION_TARGET_TYPEMASK_X_IGNORE
+            | mav.POSITION_TARGET_TYPEMASK_Y_IGNORE
+            | mav.POSITION_TARGET_TYPEMASK_Z_IGNORE
+            | mav.POSITION_TARGET_TYPEMASK_AX_IGNORE
+            | mav.POSITION_TARGET_TYPEMASK_AY_IGNORE
+            | mav.POSITION_TARGET_TYPEMASK_AZ_IGNORE
+            | mav.POSITION_TARGET_TYPEMASK_YAW_IGNORE
+        )
+        master.mav.set_position_target_global_int_send(
+            0,
+            master.target_system,
+            master.target_component,
+            mav.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            mask,
+            0,
+            0,
+            0,
+            north,
+            east,
+            down,
+            0,
+            0,
+            0,
+            0,
+            yaw_rate,
+        )
+        self._control_sent = time.monotonic()
+
     def _start(self, master: Any, mavutil: Any) -> dict[str, Any]:
         if not self.snapshot().get("armed"):
             # RTL や LAND のままではアームできない。
@@ -562,7 +817,8 @@ class VehicleLink:
         master.mav.mission_clear_all_send(master.target_system, master.target_component, mission_type)
         self._pump(master, mavutil, 0.4)
         count = len(items)
-        self._set(mission_count=count, mission_seq=0)
+        self._layout = None
+        self._set(mission_count=count, mission_seq=0, **unknown_progress())
         master.mav.mission_count_send(master.target_system, master.target_component, count, mission_type)
         got: set[int] = set()
         deadline = time.time() + 25
@@ -619,10 +875,24 @@ class VehicleLink:
                 "sent": len(got),
                 "ack": ack_type,
             }
+        self._layout = MissionLayout(items)
+        self._set(mission_seq=0, **self._layout.progress(0))
         self._apply_yaw_behavior(master, mavutil)
         if mission.items is None:
             self._apply_rth_params(master, mavutil, mission)
         return {"ok": True, "command": "upload", "count": count, "ack": ack_type}
+
+    def _restore_layout(self, master: Any, mavutil: Any) -> None:
+        """再起動前に機体へ入れたミッションの対応表を、保存済みファイルから作り直す。"""
+        mission, self._stored_mission = self._stored_mission, None
+        if mission is None or self._layout is not None:
+            return
+        if mission.items is not None:
+            self._layout = MissionLayout(mission.items)
+            return
+        lock_yaw = self._lock_yaw
+        self._layout = MissionLayout(self._items_for(master, mavutil, mission))
+        self._lock_yaw = lock_yaw
 
     def _apply_yaw_behavior(self, master: Any, mavutil: Any) -> None:
         # 0 は機首を維持する。2 は次のウェイポイントを向く（RTL 中は除く）。
