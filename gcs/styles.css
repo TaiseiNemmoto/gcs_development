@@ -21,36 +21,39 @@ a { color: #1f4e79; }
 }
 
 .topbar {
-  height: 52px;
+  min-height: 52px;
+  flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 28px;
-  padding: 0 18px;
+  gap: 8px 28px;
+  padding: 6px 18px;
   background: #243140;
   color: #f4f7fb;
 }
 
 .brand { font-weight: 650; letter-spacing: 0.08em; }
 
-.nav { display: flex; gap: 6px; }
+.nav { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .nav a {
   color: #d5deea;
   text-decoration: none;
   padding: 6px 10px;
   border-radius: 4px;
+  white-space: nowrap;
 }
 
 .nav a.active { background: #1f4e79; color: white; }
 
-.app-body { flex: 1; min-height: 0; }
+.app-body { flex: 1; min-height: 0; overflow: auto; }
 
 .hidden { display: none; }
 
 .page {
   height: 100%;
   overflow: auto;
-  padding: 28px 32px 48px;
+  padding: clamp(16px, 2.5vw, 28px) clamp(16px, 3vw, 32px) 48px;
 }
 
 .page-head {
@@ -205,9 +208,10 @@ h2 {
 
 .detail-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px 16px;
   padding: 12px 18px;
   background: #f7f8fa;
   border-bottom: 1px solid #d5dae2;
@@ -234,16 +238,27 @@ h2 {
 .detail-body {
   min-height: 0;
   display: grid;
-  grid-template-columns: 312px minmax(0, 1fr) 328px;
+  grid-template-columns: clamp(250px, 24vw, 312px) minmax(240px, 1fr) clamp(250px, 25vw, 328px);
   gap: 12px;
   padding: 12px;
 }
 
 .detail-side, .detail-rail {
   min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.detail-side > .panel,
+.detail-rail > .panel {
+  flex-shrink: 0;
+}
+
+.detail-side .mission-body {
+  flex: 1 0 auto;
+  min-height: 140px;
 }
 
 .detail-screen .panel { padding: 14px 16px; }
@@ -295,7 +310,7 @@ h2 {
 .detail-screen .command-panel { grid-template-columns: 1fr 1fr; }
 .detail-screen #detail-land { grid-column: 1 / -1; }
 .detail-progress { margin: 0; color: #1f4e79; font-variant-numeric: tabular-nums; }
-.detail-screen .camera-panel { flex: 0 0 42%; }
+.detail-screen .camera-panel { flex: 0 1 42%; min-height: 180px; }
 .detail-screen .status { font-size: 20px; }
 .detail-screen .detail-mission-panel .status { font-size: 13px; }
 
@@ -305,7 +320,7 @@ h2 {
 .mission-screen {
   height: 100%;
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-columns: clamp(270px, 28vw, 340px) minmax(0, 1fr);
   gap: 10px;
   padding: 10px;
 }
@@ -401,6 +416,7 @@ h2 {
 
 .mission-side, .mission-rail {
   min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -413,8 +429,8 @@ h2 {
 }
 
 .mission-body {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
 }
@@ -601,8 +617,8 @@ h2 {
 .measure-pin { fill: #f6c7c7; stroke: #c45c6a; stroke-width: 2; }
 .measure-label { fill: #1a2332; font-size: 13px; font-weight: 700; paint-order: stroke; stroke: white; stroke-width: 4px; }
 
-.camera-panel { flex: 0 0 42%; min-height: 0; display: flex; flex-direction: column; }
-.telemetry-panel { flex: 1; min-height: 0; overflow: auto; }
+.camera-panel { flex: 0 1 42%; min-height: 180px; display: flex; flex-direction: column; }
+.telemetry-panel { flex: 1 0 auto; min-height: 160px; overflow: auto; }
 
 .camera-view {
   position: relative;
@@ -644,13 +660,139 @@ h2 {
 .telemetry-panel dt { color: #5c6b7e; font-size: 12px; }
 .telemetry-panel dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
 
-@media (max-width: 980px) {
-  .mission-screen { height: auto; min-height: 100%; grid-template-columns: 1fr; }
-  .map-frame { height: 420px; }
+.controller-screen { grid-template-columns: 400px minmax(0, 1fr) 320px; grid-template-rows: minmax(0, 1fr); }
+.controller-screen .mission-side > .panel { flex: 0 0 auto; }
+.control-panel { display: grid; gap: 8px; }
+.control-panel h2, .control-panel .hint { margin: 0; }
+.control-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 8px; }
+.control-actions .button { padding: 4px 8px; }
+.control-panel .command-error:empty { display: none; }
+.stick-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.stick { display: grid; justify-items: center; gap: 4px; text-align: center; }
+.stick-title { margin: 0; font-size: 13px; font-weight: 650; }
+.stick-cross {
+  display: grid;
+  grid-template-columns: 48px 72px 48px;
+  grid-template-areas: ". top ." "left pad right" ". bottom .";
+  gap: 3px;
+  place-items: center;
+}
+.stick-key {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.stick-key.slot-top { grid-area: top; }
+.stick-key.slot-bottom { grid-area: bottom; }
+.stick-key.slot-left { grid-area: left; }
+.stick-key.slot-right { grid-area: right; }
+.stick-key.on { background: #1f4e79; color: white; }
+.controller-screen kbd {
+  display: inline-block;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 4px;
+  line-height: 17px;
+  text-align: center;
+  border: 1px solid #a9b5c3;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: white;
+  color: #1a2332;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+}
+.stick-pad {
+  grid-area: pad;
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border: 1px solid #c5ced8;
+  border-radius: 50%;
+  background:
+    linear-gradient(#d5dae2, #d5dae2) center / 1px 100% no-repeat,
+    linear-gradient(#d5dae2, #d5dae2) center / 100% 1px no-repeat,
+    white;
+}
+.stick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #8aa0b4;
+  transition: transform 80ms ease-out;
+}
+.control-sticks.is-live .stick-knob { background: #1f4e79; }
+.control-live {
+  display: grid;
+  gap: 2px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid #d5dae2;
+  border-radius: 4px;
+  background: white;
+  font-size: 13px;
+}
+.control-live-label { color: #5c6b7e; font-size: 12px; }
+.control-live strong { font-size: 16px; }
+.control-live.is-moving { border-color: #1f4e79; background: #e7eef6; color: #1f4e79; }
+.control-log { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow: auto; font-size: 13px; }
+.control-log li {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid #e1e6ec;
+}
+.control-log time { color: #5c6b7e; font-variant-numeric: tabular-nums; }
+.control-log-input { font-weight: 650; }
+.control-log li.failed { color: #9c2f2f; }
+.control-log li.control-log-empty { display: block; color: #5c6b7e; }
+.control-guide { width: 100%; border-collapse: collapse; font-size: 13px; background: white; }
+.control-guide th, .control-guide td { padding: 4px 6px; border-bottom: 1px solid #e1e6ec; text-align: left; vertical-align: top; }
+.control-guide th { color: #5c6b7e; font-size: 12px; white-space: nowrap; }
+.control-guide td:first-child { font-weight: 650; min-width: 5em; }
+#control-guide-keys td { padding: 2px 6px; vertical-align: middle; }
+.control-guide tr.on { background: #1f4e79; color: white; }
+.control-notes { margin: 8px 0 12px; padding-left: 18px; font-size: 12px; color: #3d4a5c; }
+.control-telemetry { min-height: 0; }
+.control-telemetry dl { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; }
+.control-telemetry dd { font-size: 14px; }
+#control-status { font-size: 20px; }
+
+@media (max-width: 1200px) {
+  .controller-screen { grid-template-columns: 400px minmax(0, 1fr); grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
+  .controller-screen > .mission-side:first-child { grid-row: 1 / 3; }
+  .control-rail { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); align-items: start; }
+}
+
+@media (max-width: 1100px) {
   .detail { grid-template-columns: 1fr; }
   .detail-screen { height: auto; }
   .detail-body { grid-template-columns: 1fr; }
+  .detail-side, .detail-rail { overflow: visible; }
   .detail-screen .map-frame { height: 420px; }
   .detail-title h1 { white-space: normal; }
+}
+
+@media (max-width: 980px) {
+  .mission-screen { height: auto; min-height: 100%; grid-template-columns: 1fr; }
+  .mission-map .map-frame { height: 420px; }
+  .controller-screen { grid-template-rows: auto; }
+  .controller-screen > .mission-side:first-child { grid-row: auto; }
+  .controller-screen .mission-map { order: -1; }
+  .controller-screen .mission-map .map-frame { height: clamp(220px, 40vh, 420px); }
+  .mission-side { overflow: visible; }
+  .mission-body { min-height: 0; }
+  .mission-tab-panel { overflow: visible; }
+  .map-frame { height: 420px; }
   .page-head { flex-direction: column; }
 }

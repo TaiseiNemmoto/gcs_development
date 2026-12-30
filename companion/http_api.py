@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from config import Settings
 from mission import MissionError, MissionStore
 from mqtt_io import MqttBus
+from stick_ws import serve_stick
 from vehicle import VehicleLink
 
 
@@ -49,6 +50,8 @@ def _handler_factory(app: App) -> type[BaseHTTPRequestHandler]:
                 self._json(200, _health(app, self.headers.get("Host")))
             elif path == "/telemetry":
                 self._json(200, {"type": "telemetry", "vehicle_id": app.settings.vehicle_id, **app.vehicle.snapshot()})
+            elif path == "/control":
+                serve_stick(self, app.vehicle)
             elif path == "/missions/location":
                 self._json(200, _location(app, self.headers.get("Host")))
             elif path == "/missions/file":
@@ -79,6 +82,12 @@ def _handler_factory(app: App) -> type[BaseHTTPRequestHandler]:
             elif path == "/commands/mission/resume":
                 if self._consume_body():
                     self._command("resume")
+            elif path == "/commands/control/start":
+                if self._consume_body():
+                    self._command("control_start")
+            elif path == "/commands/control/stop":
+                if self._consume_body():
+                    self._command("control_stop")
             elif path == "/commands/rth":
                 if self._consume_body():
                     self._command("rth")
@@ -230,6 +239,7 @@ def _health(app: App, host_header: str | None) -> dict[str, Any]:
         "telemetry_topic": app.settings.telemetry_topic,
         "heartbeat_topic": app.settings.heartbeat_topic,
         "heartbeat_sec": app.settings.heartbeat_sec,
+        "control": app.vehicle.control_limits(),
         "mission": _location(app, host_header),
     }
 
@@ -273,6 +283,9 @@ def _routes() -> list[str]:
         "POST /commands/mission/start",
         "POST /commands/mission/pause",
         "POST /commands/mission/resume",
+        "POST /commands/control/start",
+        "POST /commands/control/stop",
+        "GET /control",
         "POST /commands/rth",
         "POST /commands/land",
         "POST /commands/home",

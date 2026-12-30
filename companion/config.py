@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,16 @@ def _env(name: str, default: str) -> str:
     if value is None or value.strip() == "":
         return default
     return value.strip()
+
+
+def _positive(name: str, default: float) -> float:
+    try:
+        value = float(_env(name, str(default)))
+    except ValueError:
+        raise SystemExit(f"{name} must be a number") from None
+    if not math.isfinite(value) or value <= 0:
+        raise SystemExit(f"{name} must be > 0")
+    return value
 
 
 @dataclass(frozen=True)
@@ -29,6 +40,9 @@ class Settings:
     heartbeat_sec: float
     mission_dir: Path
     arm_force: bool
+    control_speed_mps: float = 5.0
+    control_climb_mps: float = 2.0
+    control_yaw_dps: float = 45.0
 
     @property
     def telemetry_topic(self) -> str:
@@ -62,4 +76,7 @@ def load_settings() -> Settings:
         heartbeat_sec=float(_env("HEARTBEAT_SEC", "1")),
         mission_dir=mission_dir,
         arm_force=_env("ARM_FORCE", "0") in {"1", "true", "TRUE", "yes"},
+        control_speed_mps=_positive("CONTROL_SPEED_MPS", 5.0),
+        control_climb_mps=_positive("CONTROL_CLIMB_MPS", 2.0),
+        control_yaw_dps=_positive("CONTROL_YAW_DPS", 45.0),
     )

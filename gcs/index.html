@@ -15,6 +15,7 @@
           <a id="nav-missions" href="#/missions">ミッション一覧</a>
           <a id="nav-mission" href="#/mission">ミッション作成</a>
           <a id="nav-fleet" href="#/fleet">フライト管理</a>
+          <a id="nav-controller" href="#/controller">バーチャルコントローラー</a>
         </nav>
       </header>
       <div id="view-vehicles" class="app-body"></div>
@@ -194,6 +195,94 @@
           <div class="mission-map">
             <section class="map-frame" id="fleet-map" aria-label="フライト管理マップ"></section>
           </div>
+        </div>
+      </div>
+      <div id="view-controller" class="app-body hidden">
+        <div class="mission-screen controller-screen">
+          <aside class="mission-side">
+            <section class="panel">
+              <h2>機体選択</h2>
+              <select id="control-vehicle" aria-label="機体選択"></select>
+            </section>
+            <section class="panel control-panel">
+              <h2>状態</h2>
+              <p id="control-status" class="status" role="status">—</p>
+              <p id="control-hint" class="hint"></p>
+              <div class="control-actions">
+                <button id="control-start" class="button primary" type="button" disabled>介入</button>
+                <button id="control-stop" class="button primary" type="button" disabled>終了してAUTOに戻す</button>
+                <button id="control-rth" class="button danger" type="button" disabled>RTH</button>
+                <button id="control-land" class="button danger" type="button" disabled>緊急着陸</button>
+              </div>
+              <p id="control-message" class="command-error"></p>
+            </section>
+            <section class="panel control-sticks" id="control-sticks">
+              <h2>キーボード操作（機首が基準）</h2>
+              <div class="stick-row">
+                <div class="stick" data-group="left">
+                  <p class="stick-title">高度・向き</p>
+                  <div class="stick-cross">
+                    <div class="stick-pad"><span class="stick-knob" data-stick="left"></span></div>
+                  </div>
+                </div>
+                <div class="stick" data-group="right">
+                  <p class="stick-title">前後・左右</p>
+                  <div class="stick-cross">
+                    <div class="stick-pad"><span class="stick-knob" data-stick="right"></span></div>
+                  </div>
+                </div>
+              </div>
+              <div class="control-live" aria-live="polite">
+                <span class="control-live-label">送信中のコマンド</span>
+                <strong id="control-live">—</strong>
+                <span id="control-live-detail"></span>
+              </div>
+            </section>
+            <section class="panel telemetry-panel control-telemetry">
+              <h2>テレメトリ</h2>
+              <dl>
+                <div><dt>モード</dt><dd data-control="mode">—</dd></div>
+                <div><dt>WP進捗</dt><dd data-control="progress">—</dd></div>
+                <div><dt>対地高度</dt><dd data-control="alt">—</dd></div>
+                <div><dt>速度</dt><dd data-control="speed">—</dd></div>
+                <div><dt>方位</dt><dd data-control="heading">—</dd></div>
+                <div><dt>バッテリー</dt><dd data-control="battery">—</dd></div>
+              </dl>
+            </section>
+          </aside>
+          <div class="mission-map">
+            <section class="map-frame" id="control-map" aria-label="バーチャルコントローラーのマップ"></section>
+          </div>
+          <aside class="mission-side control-rail">
+            <section class="panel">
+              <h2>入力履歴</h2>
+              <ol id="control-log" class="control-log"></ol>
+            </section>
+            <section class="panel">
+              <h2>コマンド一覧</h2>
+              <table class="control-guide">
+                <thead><tr><th>操作</th><th>コマンド</th><th>指示値</th></tr></thead>
+                <tbody id="control-guide-keys"></tbody>
+              </table>
+              <ul class="control-notes">
+                <li>キーを押している間だけ動き、離すと停止してホバリングします。</li>
+                <li>複数のキーを同時に押せます。斜め移動では各方向の速度を下げ、合計を上限内に収めます。</li>
+                <li>反対方向のキーを同時に押すと打ち消し合います。</li>
+                <li>対地高度 <span data-limit="min_alt_m">2</span> m 以下では下降しません。</li>
+                <li>Ctrl・Alt と同時に押したキーは無視します。ウィンドウから離れると停止します。</li>
+                <li>入力は 0.1 秒ごとに送信します。<span data-limit="input_timeout_sec">0.5</span> 秒届かないと機体は停止します。</li>
+              </ul>
+              <table class="control-guide">
+                <thead><tr><th>ボタン</th><th>動作と使える条件</th></tr></thead>
+                <tbody>
+                  <tr><td>介入</td><td>GUIDED に切り替えてホバリング。自律飛行中か一時停止中で、対地高度 <span data-limit="start_alt_m">1</span> m 超のとき。</td></tr>
+                  <tr><td>終了してAUTOに戻す</td><td>停止してから AUTO に戻し、介入時の WP から再開。介入中のとき。</td></tr>
+                  <tr><td>RTH</td><td>RTL に切り替えてホームへ戻り着陸。飛行中のとき。</td></tr>
+                  <tr><td>緊急着陸</td><td>確認後、LAND に切り替えてその場で着陸。飛行中のとき。</td></tr>
+                </tbody>
+              </table>
+            </section>
+          </aside>
         </div>
       </div>
     </div>

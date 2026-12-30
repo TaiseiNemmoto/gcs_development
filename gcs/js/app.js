@@ -1,7 +1,8 @@
 import { companionPost, formatCommandError } from "./companion.js";
+import { createController } from "./controller.js";
 import { measurePath, pointAt } from "./geo.js";
 import { convexHull, surveyGrid } from "./survey.js";
-import { linkLabel, missionInfo, syncVehicles, telemetryOf } from "./links.js";
+import { controlLimits, linkLabel, missionInfo, syncVehicles, telemetryOf } from "./links.js";
 import { createMap } from "./map.js";
 import { deleteMission, findMission, getMissions, loadMissions, saveMission } from "./missions.js";
 import { addVehicle, deleteVehicle, getVehicle, getVehicles, loadVehicles, updateVehicle } from "./store.js";
@@ -301,7 +302,25 @@ map.setPlanner({
     rebuildArea();
   },
 });
+const viewController = document.querySelector("#view-controller");
+const controller = createController(viewController, {
+  vehicles: () =>
+    getVehicles()
+      .filter(usesCompanion)
+      .sort((a, b) => vehicleNameCollator.compare(a.name, b.name)),
+  read: controllerState,
+  rth: (id) => onRth(getVehicle(id)),
+  land: (id) => onLand(getVehicle(id)),
+  // rth と land は成功時に "rth" / "land"、失敗時にエラー文、取り消したときは undefined を返す。
+  changed(id, phase) {
+    const flight = flightOf(id);
+    clearCommandMessage(flight);
+    if (phase) flight.phase = "running";
+  },
+});
+
 window.setInterval(() => {
+  controller.paint();
   if (shownDetailId) {
     const link = document.querySelector("#link-state");
     const vehicle = getVehicle(shownDetailId);
@@ -337,9 +356,12 @@ async function render() {
   document.querySelector("#nav-missions").classList.toggle("active", route.name === "missions");
   document.querySelector("#nav-mission").classList.toggle("active", route.name === "mission");
   document.querySelector("#nav-fleet").classList.toggle("active", route.name === "fleet");
-  viewVehicles.classList.toggle("hidden", route.name === "mission" || route.name === "fleet");
+  document.querySelector("#nav-controller").classList.toggle("active", route.name === "controller");
+  viewVehicles.classList.toggle("hidden", !onVehicles && route.name !== "missions");
   viewMission.classList.toggle("hidden", route.name !== "mission");
   viewFleet.classList.toggle("hidden", route.name !== "fleet");
+  viewController.classList.toggle("hidden", route.name !== "controller");
+  if (route.name !== "controller") controller.hide();
   if (route.name !== "fleet") {
     fleetFitted = false;
     fleetFitCount = 0;
@@ -358,6 +380,10 @@ async function render() {
     requestAnimationFrame(() => paintFleet(true));
     return;
   }
+  if (route.name === "controller") {
+    controller.show();
+    return;
+  }
   if (route.name === "missions") paintMissions();
   else if (route.name === "list") paintList();
   else if (route.name === "new") paintForm(null);
@@ -371,6 +397,7 @@ function parseRoute(hash) {
   const parts = path.split("/").filter(Boolean);
   if (parts[0] === "missions") return { name: "missions" };
   if (parts[0] === "fleet") return { name: "fleet" };
+  if (parts[0] === "controller") return { name: "controller" };
   if (parts[0] === "mission") {
     const params = new URLSearchParams(query);
     return { name: "mission", vehicleId: params.get("vehicle"), missionId: params.get("mission") };
@@ -386,6 +413,8 @@ function showLoadError() {
   viewVehicles.classList.remove("hidden");
   viewMission.classList.add("hidden");
   viewFleet.classList.add("hidden");
+  viewController.classList.add("hidden");
+  controller.hide();
   viewVehicles.innerHTML = `
     <main class="page">
       <h1>データを読めません</h1>
@@ -430,6 +459,43 @@ viewVehicles.addEventListener("click", (event) => {
   }
   paintList();
 });
+
+function underControl(vehicle) {
+  if (!usesCompanion(vehicle)) return false;
+  const raw = telemetryOf(vehicle.id);
+  return raw?.control_active === true && raw.armed === true;
+}
+
+function controllerState(id) {
+  const vehicle = getVehicle(id);
+  if (!usesCompanion(vehicle)) return null;
+  releaseFinishedFlight(vehicle);
+  const flight = flightOf(id);
+  const raw = telemetryOf(id);
+  const tel = shownTelemetry(vehicle, flight);
+  const online = vehicleOnline(vehicle);
+  const activity = flightActivity(vehicle, flight, tel);
+  const mode = String(raw?.mode || "").toUpperCase().split(".")[0];
+  const mission = heldMission(vehicle);
+  // companion の _control_start と同じ条件。
+  const flying = mode === "AUTO" || mode === "LOITER" || mode === "BRAKE" || (mode === "GUIDED" && raw?.mission_count > 0);
+  return {
+    url: vehicle.companionUrl,
+    limits: controlLimits(id),
+    online,
+    activity,
+    tel,
+    progress: missionProgressText(vehicle, flight),
+    home: homePoint(vehicle),
+    mission,
+    targetIndex: highlightIndex(vehicle, flight, mission),
+    canStart: online && activity !== "manual" && tel.armed && tel.alt > 1 && flying,
+    canRth: online && ["running", "paused", "manual", "land"].includes(activity),
+    canLand: online && canEmergencyLand(vehicle, flight, tel),
+    busy: flight.busy || flight.uploading,
+    error: flight.error,
+  };
+}
 
 function fleetColor(vehicleId) {
   const ids = getVehicles()
@@ -624,6 +690,7 @@ function detailUploadStatus(vehicle) {
   const family = mode.split(".")[0];
   const ended = companionFlightEnded(vehicle);
   if (!ended && (flight.phase === "land" || family === "LAND")) return "緊急着陸";
+  if (underControl(vehicle)) return "遠隔操作中";
   if (!ended && (flight.phase === "running" || (usesCompanion(vehicle) && vehicleOnline(vehicle) && family === "AUTO"))) {
     return "ミッション実行中";
   }
@@ -659,7 +726,7 @@ function paintDetailLive(resetRoute = false) {
   status.textContent = missionText;
   status.className = "status";
   if (missionText === "アップロード中") status.classList.add("status-uploading");
-  else if (missionText === "ミッション実行中") status.classList.add("status-running");
+  else if (missionText === "ミッション実行中" || missionText === "遠隔操作中") status.classList.add("status-running");
   else if (missionText === "緊急着陸") status.classList.add("status-rth");
   else if (missionText === "アップロード済") status.classList.add("status-uploaded");
   const progress = document.querySelector("#detail-mission-progress");
@@ -678,7 +745,7 @@ function paintDetailLive(resetRoute = false) {
   detailText("battery", tel.battery === null ? "—" : `${tel.battery.toFixed(0)} %`);
   detailText("sats", tel.satellites === null ? "—" : String(tel.satellites));
   detailText("mode", tel.mode);
-  const current = highlightIndex(vehicle, flight);
+  const current = highlightIndex(vehicle, flight, mission);
   const list = document.querySelector("#detail-waypoints");
   const missionId = mission?.id || "";
   if (resetRoute || detailShownMission !== missionId) {
@@ -707,7 +774,7 @@ function paintDetailLive(resetRoute = false) {
   const activity = flightActivity(vehicle, flight, tel);
   document.querySelector("#detail-run").disabled = busy || (activity !== "idle" && activity !== "paused");
   document.querySelector("#detail-pause").disabled = busy || activity !== "running";
-  document.querySelector("#detail-rth").disabled = busy || (activity !== "running" && activity !== "paused" && activity !== "land");
+  document.querySelector("#detail-rth").disabled = busy || !["running", "paused", "manual", "land"].includes(activity);
   document.querySelector("#detail-land").disabled = !canEmergencyLand(vehicle, flight, tel);
   document.querySelector("#detail-home-set").disabled = !companion || !vehicleOnline(vehicle) || busy || activity !== "idle";
   const uploadBusy = busy || flight.phase === "uploading";
@@ -1652,8 +1719,7 @@ async function onLand(vehicle = selectedVehicle()) {
   if (!canEmergencyLand(vehicle, flight, shownTelemetry(vehicle, flight)) || flight.busy) return;
   if (!window.confirm("現在位置で緊急着陸しますか？ホームには戻りません。")) return;
   if (usesCompanion(vehicle)) {
-    await sendCompanionCommand(vehicle, flight, "/commands/land", "land");
-    return;
+    return sendCompanionCommand(vehicle, flight, "/commands/land", "land");
   }
   stopLoop(flight);
   flight.phase = "land";
@@ -1666,10 +1732,9 @@ async function onRth(vehicle = selectedVehicle()) {
   const flight = flightOf(flightKey(vehicle));
   if (flight.busy) return;
   const activity = flightActivity(vehicle, flight, shownTelemetry(vehicle, flight));
-  if (activity !== "running" && activity !== "paused" && activity !== "land") return;
+  if (!["running", "paused", "manual", "land"].includes(activity)) return;
   if (usesCompanion(vehicle)) {
-    await sendCompanionCommand(vehicle, flight, "/commands/rth", "rth");
-    return;
+    return sendCompanionCommand(vehicle, flight, "/commands/rth", "rth");
   }
   flight.phase = "rth";
   flight.telemetry.mode = "RTL";
@@ -1705,8 +1770,10 @@ async function sendCompanionCommand(vehicle, flight, path, nextPhase) {
   try {
     await companionPost(vehicle.companionUrl, path, {});
     flight.phase = nextPhase;
+    return nextPhase;
   } catch (error) {
     flight.error = formatCommandError(error);
+    return flight.error;
   } finally {
     flight.busy = false;
     if (flightKey(selectedVehicle()) === id) syncFlightControls();
@@ -1843,6 +1910,10 @@ function vehicleMissionText(vehicle) {
   if (!vehicleOnline(vehicle)) return "ミッションアップロード無";
   const tel = telemetryOf(vehicle.id);
   const mode = String(tel?.mode || "").toUpperCase();
+  if (underControl(vehicle)) {
+    const progress = missionProgressText(vehicle, flight);
+    return progress !== "—" ? `遠隔操作中 ${progress}` : "遠隔操作中";
+  }
   if (!companionFlightEnded(vehicle) && (mode === "AUTO" || flight.phase === "running" || mode.startsWith("LAND") || flight.phase === "land")) {
     const progress = missionProgressText(vehicle, flight);
     const label = mode.startsWith("LAND") || flight.phase === "land" ? "緊急着陸" : "ミッション実行中";
@@ -1890,7 +1961,10 @@ function refreshVehicleList() {
     if (cell.textContent !== text) cell.textContent = text;
     cell.classList.toggle("is-online", text === "オンライン");
     cell.classList.toggle("is-offline", text === "オフライン");
-    cell.classList.toggle("is-running", text.startsWith("ミッション実行中") || text.startsWith("緊急着陸"));
+    cell.classList.toggle(
+      "is-running",
+      text.startsWith("ミッション実行中") || text.startsWith("緊急着陸") || text.startsWith("遠隔操作中"),
+    );
     cell.classList.toggle("is-uploading", text === "ミッションアップロード中");
   }
   if (!vehicleSort) return;
@@ -1935,14 +2009,54 @@ function releaseFinishedFlight(vehicle) {
   }
 }
 
-function highlightIndex(vehicle, flight) {
+function highlightIndex(vehicle, flight, shown) {
   if (usesCompanion(vehicle)) {
-    const seq = telemetryOf(vehicle.id)?.mission_seq;
-    if (typeof seq !== "number") return -1;
-    return seq - 2;
+    if (!missionInProgress(vehicle, flight)) return -1;
+    const held = heldMission(vehicle);
+    if (!held || held.id !== shown?.id) return -1;
+    const progress = companionProgress(vehicle, held);
+    if (progress?.phase !== "waypoint" || progress.number > held.waypoints.length) return -1;
+    return progress.number - 1;
   }
   if (flight.phase === "idle") return -1;
   return flight.targetIndex;
+}
+
+function missionInProgress(vehicle, flight) {
+  if (companionFlightEnded(vehicle)) return false;
+  const activity = flightActivity(vehicle, flight, shownTelemetry(vehicle, flight));
+  return activity === "running" || activity === "paused" || activity === "manual";
+}
+
+// 向かっているウェイポイントを返す。number は 1 始まり。
+function companionProgress(vehicle, mission) {
+  const raw = telemetryOf(vehicle.id);
+  if (!raw) return null;
+  if (raw.mission_phase && typeof raw.waypoint_number === "number" && raw.waypoint_count > 0) {
+    return { phase: raw.mission_phase, number: raw.waypoint_number, total: raw.waypoint_count };
+  }
+  const seq = raw.mission_seq;
+  const waypoints = mission?.waypoints ?? [];
+  if (typeof seq !== "number" || waypoints.length === 0) return null;
+  const total = waypoints.length;
+  if (seq <= 1) return { phase: "takeoff", number: 0, total };
+  const seqs = waypointSeqs(mission);
+  const index = seqs.findIndex((waypointSeq) => seq <= waypointSeq);
+  if (index < 0) return { phase: "return", number: total, total };
+  return { phase: "waypoint", number: index + 1, total };
+}
+
+// 対応表を送らない companion 向け。companion/vehicle.py の _items_for と同じ並びで数える。
+function waypointSeqs(mission) {
+  const isAngle = (value) => value !== null && value !== undefined;
+  const waypoints = mission.waypoints;
+  const lockYaw = mission.flight?.headingMode === "fixed" || waypoints.some((point) => isAngle(point.heading));
+  const cameraItems = { photo: 1, "interval-start": 1, "interval-stop": 2, "video-start": 1, "video-stop": 1 };
+  let seq = 1;
+  return waypoints.map((point) => {
+    seq += 1 + (lockYaw ? 1 : 0) + (isAngle(point.gimbal) ? 1 : 0) + (cameraItems[point.camera?.action] || 0);
+    return seq;
+  });
 }
 
 function flightActivity(vehicle, flight, tel) {
@@ -1950,6 +2064,7 @@ function flightActivity(vehicle, flight, tel) {
   const mode = String(tel?.mode || "").toUpperCase().split(".")[0];
   if (mode === "LAND") return "land";
   if (mode === "RTL") return "rth";
+  if (underControl(vehicle)) return "manual";
   if (mode === "AUTO") return "running";
   if (mode === "LOITER" || mode === "BRAKE") return "paused";
   if (mode === "GUIDED" && Number(tel?.alt) > 1) return "paused";
@@ -1963,7 +2078,7 @@ function flightActivity(vehicle, flight, tel) {
 function canEmergencyLand(vehicle, flight, tel) {
   if (flight.busy || flight.uploading) return false;
   const activity = flightActivity(vehicle, flight, tel);
-  return activity === "running" || activity === "paused" || activity === "rth" || activity === "land";
+  return ["running", "paused", "manual", "rth", "land"].includes(activity);
 }
 
 function missionProgressText(vehicle, flight) {
@@ -1974,19 +2089,17 @@ function missionProgressText(vehicle, flight) {
   if (companionFlightEnded(vehicle)) return "—";
   if (family === "LAND" || flight.phase === "land") return "着陸中";
   if (family === "RTL" || flight.phase === "rth") return "RTH";
-  const running = family === "AUTO" || flight.phase === "running" || flight.phase === "paused";
-  if (!running) return "—";
   if (!usesCompanion(vehicle)) {
-    if (!total) return "—";
+    const running = family === "AUTO" || flight.phase === "running" || flight.phase === "paused";
+    if (!running || !total) return "—";
     return `WP ${Math.min(total, flight.targetIndex + 1)} / ${total}`;
   }
-  const seq = telemetryOf(vehicle.id)?.mission_seq;
-  if (typeof seq !== "number") return total ? `WP — / ${total}` : "—";
-  if (seq <= 1) return total ? `離陸 · 0 / ${total}` : "離陸";
-  const wp = seq - 1;
-  if (!total) return `WP ${wp}`;
-  if (wp <= total) return `WP ${wp} / ${total}`;
-  return `WP ${total} / ${total}`;
+  if (!missionInProgress(vehicle, flight)) return "—";
+  const progress = companionProgress(vehicle, mission);
+  if (!progress) return total ? `WP — / ${total}` : "—";
+  if (progress.phase === "takeoff") return `離陸 · 0 / ${progress.total}`;
+  if (progress.phase === "return") return `RTH · ${progress.total} / ${progress.total}`;
+  return `WP ${progress.number} / ${progress.total}`;
 }
 
 function paintCommandMessage(flight) {
